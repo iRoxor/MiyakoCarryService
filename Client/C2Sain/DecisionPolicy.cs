@@ -33,6 +33,13 @@
 //      if another enemy appears, then no chasing until the bot is back with the player; Aggressive
 //      free within the "Aggressive: leash" range of the player; Hyper-aggressive no limit; Passive
 //      none at all (a net behind rule 2, which has already removed the chases).
+//   8. Fork v19, the squad rules (Core/SquadRadius.cs SquadDecisionRules), when Hold Position is off:
+//      a Defend Me bot holding its spot (or a helper on its way to its support spot) stands or freezes
+//      instead of chasing or moving to cover away from it, and gets None when already farther than the
+//      hold radius (the Guard layer walks it back); a chase whose destination (the enemy's last known
+//      position) lies beyond the stance's fight radius from the player is vetoed; a SeekCover to a cover
+//      point beyond it becomes None. ShiftCover's cover point cannot be read when the decision is made
+//      (SAIN picks it inside the action), so only the hold judges it, by where the bot stands.
 // A vetoed solo chase becomes StandAndShoot when the enemy is visible, otherwise
 // None, so SAIN's layers stand down and the Guard layer walks the bot back.
 
@@ -57,6 +64,9 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>The stance tunables, refreshed from the settings before each use.</summary>
         private static readonly StanceSettings _stanceSettings = new();
+
+        /// <summary>Fork v19: the squad rules' tunables (Core/SquadRadius.cs), the defaults.</summary>
+        private static readonly SquadDecisionSettings _squadSettings = new();
 
         /// <summary>
         /// Applies the policy to one set of decisions, editing them in place.
@@ -160,8 +170,14 @@ namespace MiyakoCarryService.Client.C2Sain
                 var lead = data.LeadPlayer;
                 var distance = lead != null ? Vector3.Distance(botOwner.Position, lead.Position) : 0f;
                 var wasReturning = fork.Leash.Returning;
-                // A heard-only chase is vetoed outright, so it must not start the leash's timer.
-                var leashVeto = fork.Leash.ShouldVeto(now, isChase && !heardOnly, SainBridge.CountKnownEnemies(bot), distance, leashSettings);
+                // Fork v19: the Defend Me hold and the fight radius, judged below (rule 8).
+                var held = TeamModes.TryGetHold(data.McsAILeadPlayer, botOwner, out var anchor);
+                var radius = EngageTactics.FightRadius(stance);
+                var lastKnown = enemy?.KnownPlaces?.LastKnownPosition;
+                var beyondRadius = lastKnown.HasValue && lead != null && RadiusRules.Beyond(Vector3.Distance(lastKnown.Value, lead.Position), radius);
+                // A chase that is vetoed outright (heard only, held at a Defend spot, or ending beyond the radius) must not start the
+                // leash's timer.
+                var leashVeto = fork.Leash.ShouldVeto(now, isChase && !heardOnly && !held && !beyondRadius, SainBridge.CountKnownEnemies(bot), distance, leashSettings);
 
                 if (isChase && (heardOnly || leashVeto))
                 {
@@ -187,6 +203,7 @@ namespace MiyakoCarryService.Client.C2Sain
                         }
                     }
                 }
+                ApplySquadRules(bot, botOwner, fork, now, lead, radius, held, anchor, lastKnown, visible, ref solo, ref squad, ref reason);
             }
 
             fork.FinalDecision = $"{solo}/{squad}/{self}";
@@ -285,6 +302,75 @@ namespace MiyakoCarryService.Client.C2Sain
                 McsLogger.LogInfo($"[{ForkLog.Tag}] passive: {botOwner.Profile?.Nickname} engaged hostile {enemy.EnemyName}, {distance:0} m away");
             }
             return false;
+        }
+
+        /// <summary>
+        /// Fork v19: applies the Defend Me hold and the fight radius to one decision (Core/SquadRadius.cs SquadDecisionRules). Reads
+        /// SAIN's cover point for a SeekCover (the point it is moving to, else the one in use); other cover points are unknown when
+        /// the decision is made. Side effects: edits the decisions and the overlay reason, and writes the bot's cover latch.
+        /// </summary>
+        /// <param name="bot">SAIN's component for the bot.</param>
+        /// <param name="botOwner">The carry bot.</param>
+        /// <param name="fork">Its fork state.</param>
+        /// <param name="now">Game time in seconds.</param>
+        /// <param name="lead">The player, or null.</param>
+        /// <param name="radius">The stance's fight radius (m).</param>
+        /// <param name="held">The bot is under the Defend Me hold.</param>
+        /// <param name="anchor">The spot the hold is around.</param>
+        /// <param name="lastKnown">The enemy's last known position, where a chase would end.</param>
+        /// <param name="visible">The bot sees the decision's enemy.</param>
+        /// <param name="solo">SAIN's combat decision, edited in place.</param>
+        /// <param name="squad">SAIN's squad decision, edited in place.</param>
+        /// <param name="reason">The overlay text, replaced when a rule changes a decision.</param>
+        private static void ApplySquadRules(BotComponent bot, BotOwner botOwner, BotForkState fork, float now, Player lead, float radius, bool held,
+            Vector3 anchor, Vector3? lastKnown, bool visible, ref ECombatDecision solo, ref ESquadDecision squad, ref string reason)
+        {
+            Vector3? cover = null;
+            if (solo == ECombatDecision.SeekCover)
+            {
+                var coverClass = bot.Cover;
+                var point = coverClass?.CoverPoint_MovingTo ?? coverClass?.CoverInUse;
+                cover = point?.Position;
+            }
+            var input = new SquadDecisionInput
+            {
+                Solo = SoloKind(solo),
+                Squad = SquadKind(squad),
+                Visible = visible,
+                Radius = radius,
+                DestinationKnown = lastKnown.HasValue && lead != null,
+                DestinationToPlayer = lastKnown.HasValue && lead != null ? Vector3.Distance(lastKnown.Value, lead.Position) : 0f,
+                CoverKnown = cover.HasValue && lead != null,
+                CoverToPlayer = cover.HasValue && lead != null ? Vector3.Distance(cover.Value, lead.Position) : 0f,
+                CoverToAnchor = cover.HasValue && held ? Vector3.Distance(cover.Value, anchor) : 0f,
+                Held = held,
+                BotToAnchor = held ? Vector3.Distance(botOwner.Position, anchor) : 0f,
+                HoldRadius = ForkConfig.DefendHoldRadius?.Value ?? 8f,
+            };
+            var verdict = SquadDecisionRules.Judge(now, input, fork.CoverLatch, _squadSettings);
+            switch (verdict.Solo)
+            {
+                case SoloOut.ToNone:
+                    solo = ECombatDecision.None;
+                    break;
+                case SoloOut.ToStand:
+                    solo = ECombatDecision.StandAndShoot;
+                    break;
+                case SoloOut.ToFreeze:
+                    solo = ECombatDecision.Freeze;
+                    break;
+            }
+            if (verdict.Squad == SquadOut.ToNone)
+            {
+                squad = ESquadDecision.None;
+            }
+            reason = verdict.Reason switch
+            {
+                SquadRuleReason.DefendHold => "defend: holding the spot",
+                SquadRuleReason.ChaseBeyondRadius => $"beyond the fight radius ({radius:0} m)",
+                SquadRuleReason.CoverBeyondRadius => "cover beyond the fight radius",
+                _ => reason,
+            };
         }
 
         /// <summary>SAIN's combat decisions by number, mapped by name to Core's mirror (HfSolo); built once.</summary>

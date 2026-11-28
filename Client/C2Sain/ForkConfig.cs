@@ -45,6 +45,11 @@ namespace MiyakoCarryService.Client.C2Sain
         public static ConfigEntry<bool> PassiveEngagesWhenYouShoot;
         public static ConfigEntry<float> PassiveRange;
         public static ConfigEntry<float> AggressiveLeash;
+        public static ConfigEntry<bool> SquadFocus;
+        public static ConfigEntry<float> FightRadius;
+        public static ConfigEntry<float> DefendHoldRadius;
+        public static ConfigEntry<int> DefendHelpAt;
+        public static ConfigEntry<int> DefendGroupAt;
         public static ConfigEntry<bool> EngageFlanking;
         public static ConfigEntry<ERecklessStyle> RecklessStyle;
         public static ConfigEntry<float> FoliageSightRadius;
@@ -142,7 +147,14 @@ namespace MiyakoCarryService.Client.C2Sain
             // a Passive saved by fork v17 or earlier to Reactive.
             PassiveEngagesWhenYouShoot = Bool(plugin, "PassiveEngagesWhenYouShoot", true);
             PassiveRange = Float(plugin, "PassiveRange", 15f, 5f, 100f);
-            AggressiveLeash = Float(plugin, "AggressiveLeash", 100f, 20f, 300f);
+            // Fork v19: the squad fights as one. AggressiveLeash is now also the Aggressive fight radius and its default moved from 100
+            // to 40 (MigrateDefaults moves a file that still holds 100). Core/SquadFocus.cs, SquadRadius.cs, DefendHelp.cs.
+            AggressiveLeash = Float(plugin, "AggressiveLeash", 40f, 20f, 300f);
+            SquadFocus = Bool(plugin, "SquadFocus", true);
+            FightRadius = Float(plugin, "FightRadius", 25f, 10f, 80f);
+            DefendHoldRadius = Float(plugin, "DefendHoldRadius", 8f, 3f, 20f);
+            DefendHelpAt = Int(plugin, "DefendHelpAt", 2, 1, 6);
+            DefendGroupAt = Int(plugin, "DefendGroupAt", 3, 2, 8);
             EngageFlanking = Bool(plugin, "EngageFlanking", true);
             RecklessStyle = Enum(plugin, "RecklessStyle", ERecklessStyle.Random);
             FoliageSightRadius = Float(plugin, "FoliageSight", 2f, 0f, 4f);
@@ -199,7 +211,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// below Core.StanceMigration.PassiveSplitVersion (16): the move of a saved Passive to Reactive runs when the file's version
         /// is below that.
         /// </summary>
-        private const int SETTINGS_VERSION = 16;
+        private const int SETTINGS_VERSION = 17;
 
         /// <summary>
         /// BepInEx keeps the value already in the config file when a build changes a setting's default, so a new default
@@ -211,9 +223,11 @@ namespace MiyakoCarryService.Client.C2Sain
         /// that bots went straight back into the fight after Break off and Regroup). The steps run in order, so a file still at
         /// version 13 or lower gets all of them. A user who had set exactly the old value by choice sees it change once.
         /// Fork v18 (version 16): a saved Stance of Passive becomes Reactive (Core.StanceMigration), because the name Passive now
-        /// belongs to a new stance and the v17 Passive is Reactive; a Passive saved at version 16 or later stays. Side
-        /// effect: writes the config file when it moves a value, and records the version in the hidden SettingsVersion entry.
-        /// Called at the end of <see cref="Bind"/>.
+        /// belongs to a new stance and the v17 Passive is Reactive; a Passive saved at version 16 or later stays.
+        /// Fork v19 (version 17): AggressiveLeash 100 to 40 (Core.StanceMigration.MigrateAggressiveLeash): the leash became the
+        /// Aggressive fight radius, which the user confirmed at 40 m on 2026-11-24 after dying while their Aggressive bots fought
+        /// far away. Only a file that still holds exactly 100 moves. Side effect: writes the config file when it moves a value, and
+        /// records the version in the hidden SettingsVersion entry. Called at the end of <see cref="Bind"/>.
         /// </summary>
         private static void MigrateDefaults()
         {
@@ -234,6 +248,10 @@ namespace MiyakoCarryService.Client.C2Sain
             {
                 Stance.Value = Core.StanceMigration.Migrate(Stance.Value, SettingsVersion.Value);
             }
+            if (SettingsVersion.Value < Core.StanceMigration.FightRadiusVersion)
+            {
+                AggressiveLeash.Value = Core.StanceMigration.MigrateAggressiveLeash(AggressiveLeash.Value, SettingsVersion.Value);
+            }
             SettingsVersion.Value = SETTINGS_VERSION;
         }
 
@@ -251,6 +269,13 @@ namespace MiyakoCarryService.Client.C2Sain
         {
             return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, $"McsFork/{name} Description",
                 new AcceptableValueRange<float>(min, max), needNotify: false);
+        }
+
+        /// <summary>Registers one whole-number setting (fork v19) named McsFork/&lt;name&gt; Key.</summary>
+        private static ConfigEntry<int> Int(MiyakoCarryServicePlugin plugin, string name, int def, int min, int max)
+        {
+            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, $"McsFork/{name} Description",
+                new AcceptableValueRange<int>(min, max), needNotify: false);
         }
 
         /// <summary>Registers one on/off setting named McsFork/&lt;name&gt; Key.</summary>

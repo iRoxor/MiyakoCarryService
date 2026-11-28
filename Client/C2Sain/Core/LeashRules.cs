@@ -1,19 +1,22 @@
-// LeashRules.cs -- how the Aggressive leash holds: when a flank leg may be planned, where its end may lie, and when a bot
-// that strayed beyond the leash range is pulled back. Fork v17.
+// LeashRules.cs -- how the leash holds: when a flank leg may be planned, where its end may lie, and when a bot that strayed
+// beyond its stance's distance is pulled back. Fork v17; since fork v19 the pull works from every stance's fight radius.
 //
 // Callers: C2Sain/EngageTactics.cs (CanPlanFlank before it plans a leg, FlankSpotLimit for the spot it asks C2Nav for),
 // C2Sain/C2Nav.cs (FlankSpotAllowed, for each flank point candidate) and C2Sain/C2Gate.cs (LeashPull, once per brain tick per
 // bot, then a Leash recall through BreakOff). One LeashPull per carry bot, held in C2Sain/BotForkState.cs. Unity-free so the
 // logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
 //
-// "RangeLimit" is the stance's leash range from the player (Core/Stance.cs StanceRules.RangeLimit): 100 m for Aggressive
-// by default, float.PositiveInfinity for Hyper-aggressive (no leash), 0 for Passive (fork v18: no chase at all), Reactive and
-// Defensive (the timed leash, which has no range, so none of the range tests below apply).
+// "RangeLimit" is the stance's leash range from the player (Core/Stance.cs StanceRules.RangeLimit): 40 m for Aggressive
+// by default (100 before fork v19), float.PositiveInfinity for Hyper-aggressive (no leash), 0 for Passive (fork v18: no chase
+// at all), Reactive and Defensive (the timed leash, which has no range, so none of the range tests below apply). The pull's
+// radius is the stance's fight radius (StanceRules.FightRadius), which is finite for every stance but Hyper-aggressive.
 //
 // Why (the user's build 16 raids, 2026-11-24; miyako-carry-service/evidence/2026-11-24-build-16-customs-factory/
 // build-16-analysis.txt, section 5a): an Aggressive bot ran flank legs that began 90 m beyond its last, was 105 m out when
 // one ended, began a NEW leg with the bot 137 m out, and was 239 m away at the raid's end. The range leash only vetoed
-// chase decisions; a flank leg sets the decisions to None, so neither it nor the Break off grace ever saw the leg.
+// chase decisions; a flank leg sets the decisions to None, so neither it nor the Break off grace ever saw the leg. Fork
+// v19 (the same evening's report): the four bots fought "3 different fights" and left the player, so every stance with a
+// radius is now pulled back during a fight.
 
 namespace MiyakoCarryService.Client.C2Sain.Core
 {
@@ -29,8 +32,17 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>A flank leg's end may lie at most this share of RangeLimit from the player.</summary>
         public float FlankSpotShare = 0.8f;
 
-        /// <summary>Seconds a bot must stay beyond RangeLimit before the leash recalls it.</summary>
-        public float PullSeconds = 2f;
+        /// <summary>
+        /// Seconds a bot must stay beyond its fight radius, in a fight, before the leash recalls it. 3 since fork v19 (the plan's
+        /// B1); v17 and v18 used 2 s with Aggressive's 100 m leash only.
+        /// </summary>
+        public float PullSeconds = 3f;
+
+        /// <summary>Fork v19: a Leash recall arrives within this share of the fight radius (the plan's B1; v17 used the stance's ReturnShare, 0.5).</summary>
+        public float PullArriveShare = 0.6f;
+
+        /// <summary>True (always, in the plugin): the leash pulls only while the squad is in combat. False is a deliberately wrong value for the harness.</summary>
+        public bool PullInCombatOnly = true;
 
         /// <summary>True (always, in the plugin): the Break off grace stops a flank leg being planned. False is a deliberately wrong value for the harness.</summary>
         public bool GraceBlocksFlank = true;
@@ -93,17 +105,17 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             return spotToPlayer <= limit;
         }
 
-        /// <summary>The metres within which a Leash recall counts as arrived: the range times its return share (50 m of a 100 m leash).</summary>
-        /// <param name="rangeLimit">The stance's leash range (m).</param>
-        /// <param name="returnShare">StanceSettings.ReturnShare.</param>
-        public static float PullArriveRadius(float rangeLimit, float returnShare)
+        /// <summary>The metres within which a Leash recall counts as arrived: the radius times its arrive share (24 m of a 40 m radius).</summary>
+        /// <param name="radius">The stance's fight radius (m).</param>
+        /// <param name="arriveShare">LeashRuleSettings.PullArriveShare.</param>
+        public static float PullArriveRadius(float radius, float arriveShare)
         {
-            return rangeLimit * returnShare;
+            return radius * arriveShare;
         }
     }
 
     /// <summary>
-    /// One bot's "stayed beyond the leash range" timer. C2Sain/C2Gate.cs updates it once per brain tick; when it says true the
+    /// One bot's "stayed beyond the fight radius" timer. C2Sain/C2Gate.cs updates it once per brain tick; when it says true the
     /// gate begins a Leash recall. Main-thread only.
     /// </summary>
     public sealed class LeashPull
@@ -117,18 +129,19 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         }
 
         /// <summary>
-        /// Updates the timer. It runs while the bot is more than a finite RangeLimit from the player and the bot is eligible, and
-        /// starts over whenever either stops being true.
+        /// Updates the timer. It runs while the squad is in combat, the bot is more than a finite radius from the player and the bot
+        /// is eligible, and starts over whenever any of that stops being true.
         /// </summary>
         /// <param name="now">Game time in seconds.</param>
         /// <param name="distanceToPlayer">Metres from the bot to the player.</param>
-        /// <param name="rangeLimit">The stance's leash range (m); 0 (the timed leash) and infinity (Hyper-aggressive) never pull.</param>
+        /// <param name="radius">The stance's fight radius (m); 0 and infinity (Hyper-aggressive) never pull.</param>
+        /// <param name="inCombat">The squad's mode is Combat.</param>
         /// <param name="eligible">False while a recall runs or the bot is on a command of its own (Go To Point, Hold Position, an escort, a loot or proxy task, Clear Area, a stationary weapon).</param>
         /// <param name="settings">Tunables; read on every call.</param>
-        /// <returns>True on the call where the bot has been beyond the range for PullSeconds: begin a Leash recall. The timer then starts over.</returns>
-        public bool Update(float now, float distanceToPlayer, float rangeLimit, bool eligible, LeashRuleSettings settings)
+        /// <returns>True on the call where the bot has been beyond the radius for PullSeconds: begin a Leash recall. The timer then starts over.</returns>
+        public bool Update(float now, float distanceToPlayer, float radius, bool inCombat, bool eligible, LeashRuleSettings settings)
         {
-            if (!eligible || rangeLimit <= 0f || float.IsPositiveInfinity(rangeLimit) || distanceToPlayer <= rangeLimit)
+            if (!eligible || (settings.PullInCombatOnly && !inCombat) || radius <= 0f || float.IsPositiveInfinity(radius) || distanceToPlayer <= radius)
             {
                 _beyondSince = -1f;
                 return false;

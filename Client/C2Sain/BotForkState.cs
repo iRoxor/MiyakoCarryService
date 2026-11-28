@@ -170,5 +170,20 @@ namespace MiyakoCarryService.Client.C2Sain
         /// Written by DecisionPolicy.ApplyPassive only; ends with the bot.
         /// </summary>
         public readonly HoldFireLog PassiveLog = new();
+
+        /// <summary>
+        /// Fork v19: keeps cover moves vetoed for a few seconds after SAIN's cover point was found out of bounds
+        /// (Core/SquadRadius.cs). Written by DecisionPolicy only.
+        /// </summary>
+        public readonly CoverVetoLatch CoverLatch = new();
+
+        /// <summary>Fork v19: the enemy the running (or last) flank leg was planned against, or null (EngageTactics).</summary>
+        public string FlankEnemyId;
+
+        /// <summary>
+        /// Fork v19: true while this bot, the squad's covering voice, has announced the flank in progress, so it says "Covering
+        /// fire!" once per flank (EngageTactics).
+        /// </summary>
+        public bool CoveringAnnounced;
     }
 }

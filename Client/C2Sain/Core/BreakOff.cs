@@ -9,7 +9,7 @@
 //
 // When a recall ends (fork v17):
 //   - Arrived: the bot is within max(the arrival setting, ArriveFloor) of the player (a Leash recall: within its own
-//     radius, RangeLimit x ReturnShare);
+//     radius, the fight radius x PullArriveShare since fork v19; the leash range x ReturnShare before);
 //   - GaveUp: the bot has not got ProgressMetres closer than its credited distance for Timeout seconds. The clock
 //     restarts every time it does, so a bot that is making its way back is never cut off, however far away it is;
 //   - cancelled: another command gave the bot a task (C2Gate cancels it; Cancel).
@@ -30,7 +30,10 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>The Regroup command (since fork v17 it recalls too; before it only set follow intents, which a fight ignored).</summary>
         Regroup,
 
-        /// <summary>An Aggressive bot that stayed beyond the leash range for LeashRuleSettings.PullSeconds.</summary>
+        /// <summary>
+        /// A bot that stayed beyond its stance's fight radius for LeashRuleSettings.PullSeconds while the squad fought. Until fork
+        /// v19 an Aggressive bot beyond its 100 m leash, in any squad mode; the log names it "fight radius" since v19 ("leash" before).
+        /// </summary>
         Leash,
     }
 
@@ -65,8 +68,11 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>Metres closer than its credited distance a bot must get for that to count as progress.</summary>
         public float ProgressMetres = 2f;
 
-        /// <summary>A Leash recall arrives within this many metres: the stance's range times its return share (set by the caller).</summary>
-        public float LeashArriveRadius = 50f;
+        /// <summary>
+        /// A Leash recall arrives within this many metres: the stance's fight radius times LeashRuleSettings.PullArriveShare (set by
+        /// the caller). The default is 15 m, 0.6 of the 25 m radius; until fork v19 it was 50 m (half the 100 m leash).
+        /// </summary>
+        public float LeashArriveRadius = 15f;
 
         /// <summary>False (always, in the plugin): a Leash recall starts no grace. True is a deliberately wrong value for the harness.</summary>
         public bool LeashGetsGrace;
@@ -98,14 +104,17 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>Game time the bot last got <see cref="RecallSettings.ProgressMetres"/> closer (or the start).</summary>
         public float ImprovedAt { get; private set; }
 
-        /// <summary>The log's name for a kind: "Break off", "Regroup" or "leash" (read by the tools).</summary>
+        /// <summary>
+        /// The log's name for a kind: "Break off", "Regroup" or "fight radius" (read by the tools). v17 and v18 wrote "leash" for
+        /// the third, which then meant the Aggressive leash only; the tools read both.
+        /// </summary>
         public static string Label(RecallKind kind)
         {
             return kind switch
             {
                 RecallKind.BreakOff => "Break off",
                 RecallKind.Regroup => "Regroup",
-                _ => "leash",
+                _ => "fight radius",
             };
         }
 

@@ -263,6 +263,7 @@ namespace MiyakoCarryService.Client
             _patches.Add(new C2Sain.Patches.SainGrenadePatch()); // Fork v11: no grenades in the Passive, Reactive and Defensive stances.
             _patches.Add(new C2Sain.Patches.SainShootGatePatch()); // Fork v18: the new Passive fires only at hostile enemies within its range.
             _patches.Add(new C2Sain.Patches.SainManualShootGatePatch()); // Fork v18: ... and never fires suppressively.
+            _patches.Add(new C2Sain.Patches.SainSelectEnemyPatch()); // Fork v19: a squad fights its shared target.
 
             if (FikaInstalled)
             {

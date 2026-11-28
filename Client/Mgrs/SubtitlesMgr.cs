@@ -61,6 +61,7 @@ namespace MiyakoCarryService.Client.Mgrs
                 { EPhraseTrigger.Gogogo, "McsFork/Talk Gogogo" },
                 { EPhraseTrigger.Covering, "McsFork/Talk Covering" },
                 { EPhraseTrigger.LostVisual, "McsFork/Talk LostVisual" },
+                { EPhraseTrigger.NeedHelp, "McsFork/Talk NeedHelp" }, // Fork v19: Defend Me help calls.
                 // 空短语、临时内容，用于传递任意Key实现任何对话内容
                 { EPhraseTrigger.PhraseNone, "PhraseNone" }
             };
@@ -79,6 +80,7 @@ namespace MiyakoCarryService.Client.Mgrs
                 { EPhraseTrigger.Gogogo, C2Sain.ForkCommands.ReplaceWithKeys },
                 { EPhraseTrigger.Covering, C2Sain.ForkCommands.ReplaceWithKeys },
                 { EPhraseTrigger.LostVisual, C2Sain.ForkCommands.ReplaceWithKeys },
+                { EPhraseTrigger.NeedHelp, C2Sain.ForkCommands.ReplaceWithKeys },
             };
 
             TasksExtensions.HandleExceptions(Init());

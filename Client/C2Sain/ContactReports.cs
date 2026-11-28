@@ -74,7 +74,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 {
                     lead.BotsGroup?.AddEnemy(_reportEnemy, EBotEnemyCause.callForHelp2);
                 }
-                TeamModes.ReportContact(data.McsAILeadPlayer, _reportMark, lead.Position);
+                TeamModes.ReportContact(data.McsAILeadPlayer, _reportMark, lead.Position, _reportEnemy?.ProfileId);
                 botOwner.TalkMsg(new McsMsg
                 {
                     PhraseTrigger = EPhraseTrigger.Roger,

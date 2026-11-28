@@ -1,0 +1,174 @@
+// FlankTurn.cs -- fork v19: at most one Aggressive bot of a squad flanks at a time, the bots take turns, and only against the
+// squad's target.
+//
+// C2Sain/EngageTactics.cs calls FlankTurn.Update on every SAIN decision of an Aggressive bot (about ten times a second per bot),
+// with the squad's Aggressive bots in profile-id order, and asks FlankRules which bot may plan a leg and whether a running leg is
+// still against the target. One FlankTurn per squad, held in C2Sain/SquadCombat.cs. Unity-free so the logic harness
+// (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
+//
+// Why (PLAN-BUILD-19.md): build 17 gave the base of fire to the first Aggressive bot and made every other one a flanker, each
+// planning against its own enemy. In the build 16 Factory raid of 2026-11-24 two bots walked 15 flank legs against about six
+// different enemy positions while the player was alone.
+
+using System.Collections.Generic;
+
+namespace MiyakoCarryService.Client.C2Sain.Core
+{
+    /// <summary>Tunables for <see cref="FlankTurn"/>; the plugin uses the defaults.</summary>
+    public sealed class FlankTurnSettings
+    {
+        /// <summary>
+        /// Seconds the bot holding the turn keeps it without starting a leg before the next bot gets it (with two or more bots). A
+        /// holder that cannot flank (it sees the enemy, or SAIN has no enemy for it) would otherwise stop the others for good. Not
+        /// measured in game.
+        /// </summary>
+        public float IdleSeconds = 5f;
+    }
+
+    /// <summary>One Aggressive bot as the turn sees it.</summary>
+    public struct FlankMember
+    {
+        /// <summary>The bot's profile id.</summary>
+        public string Id;
+
+        /// <summary>Whether it is walking a flank leg now.</summary>
+        public bool LegRunning;
+    }
+
+    /// <summary>
+    /// Whose turn it is to flank in one squad. A running leg owns the turn; when it ends, or the holder has idled for
+    /// <see cref="FlankTurnSettings.IdleSeconds"/>, or the holder could find no route (<see cref="Pass"/>), the turn passes to the next
+    /// bot in profile-id order. A holder that is gone (dead, or no longer Aggressive) hands it to the next id. Main thread only.
+    /// </summary>
+    public sealed class FlankTurn
+    {
+        private float _since;
+        private bool _spent;
+
+        /// <summary>The profile id of the bot whose turn it is, or null with no Aggressive bot.</summary>
+        public string Holder { get; private set; }
+
+        /// <summary>Ends the holder's turn at the next update (it could not plan a leg).</summary>
+        public void Pass()
+        {
+            _spent = true;
+        }
+
+        /// <summary>Forgets the turn (raid end).</summary>
+        public void Reset()
+        {
+            Holder = null;
+            _spent = false;
+        }
+
+        /// <summary>Advances the turn and returns the holder. Calling it several times at one moment changes nothing more.</summary>
+        /// <param name="now">Game time in seconds.</param>
+        /// <param name="ordered">The squad's Aggressive bots, in profile-id order (ordinal).</param>
+        /// <param name="settings">Tunables.</param>
+        public string Update(float now, IReadOnlyList<FlankMember> ordered, FlankTurnSettings settings)
+        {
+            var count = ordered.Count;
+            if (count == 0)
+            {
+                Reset();
+                return null;
+            }
+            for (var i = 0; i < count; i++)
+            {
+                if (ordered[i].LegRunning)
+                {
+                    Holder = ordered[i].Id;
+                    _since = now;
+                    _spent = true;
+                    return Holder;
+                }
+            }
+
+            var index = IndexOf(ordered, Holder);
+            if (index < 0)
+            {
+                Holder = NextAfter(ordered, Holder);
+                _since = now;
+                _spent = false;
+                return Holder;
+            }
+            if (_spent || (count > 1 && now - _since >= settings.IdleSeconds))
+            {
+                Holder = ordered[(index + 1) % count].Id;
+                _since = now;
+                _spent = false;
+            }
+            return Holder;
+        }
+
+        /// <summary>The place of an id in the list, or -1.</summary>
+        private static int IndexOf(IReadOnlyList<FlankMember> ordered, string id)
+        {
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                if (ordered[i].Id == id)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /// <summary>The first id after <paramref name="id"/> in ordinal order, wrapping to the first.</summary>
+        private static string NextAfter(IReadOnlyList<FlankMember> ordered, string id)
+        {
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                if (id != null && string.CompareOrdinal(ordered[i].Id, id) > 0)
+                {
+                    return ordered[i].Id;
+                }
+            }
+            return ordered[0].Id;
+        }
+    }
+
+    /// <summary>Who may flank, and against whom. Pure functions.</summary>
+    public static class FlankRules
+    {
+        /// <summary>Whether this bot is the squad's flanker: the turn holder, or the only Aggressive bot.</summary>
+        /// <param name="self">The bot's profile id.</param>
+        /// <param name="holder">The turn holder (<see cref="FlankTurn.Update"/>).</param>
+        /// <param name="count">How many Aggressive bots the squad has.</param>
+        public static bool IsFlanker(string self, string holder, int count)
+        {
+            return count <= 1 || self == holder;
+        }
+
+        /// <summary>
+        /// Whether a bot may plan a flank leg now: it is the flanker, no other bot is walking a leg, it is not holding a Defend Me
+        /// spot, and, with the shared target on, its enemy is the squad's target.
+        /// </summary>
+        /// <param name="isFlanker">What <see cref="IsFlanker"/> returned.</param>
+        /// <param name="anyOtherFlanking">Another Aggressive bot is walking a leg.</param>
+        /// <param name="defendHeld">The bot is under the Defend Me hold.</param>
+        /// <param name="focusOn">The "Combat: fight as one" setting.</param>
+        /// <param name="targetId">The squad's target, or null.</param>
+        /// <param name="enemyId">The bot's enemy, or null.</param>
+        public static bool MayPlan(bool isFlanker, bool anyOtherFlanking, bool defendHeld, bool focusOn, string targetId, string enemyId)
+        {
+            if (!isFlanker || anyOtherFlanking || defendHeld)
+            {
+                return false;
+            }
+            return !focusOn || (targetId != null && targetId == enemyId);
+        }
+
+        /// <summary>
+        /// Whether a running leg may carry on as far as the target is concerned: always with the shared target off, and otherwise
+        /// unless the squad has moved to a different target than the enemy the leg was planned against.
+        /// </summary>
+        /// <param name="focusOn">The "Combat: fight as one" setting.</param>
+        /// <param name="targetId">The squad's target now, or null.</param>
+        /// <param name="legEnemyId">The enemy the leg was planned against, or null.</param>
+        public static bool LegStillOnTarget(bool focusOn, string targetId, string legEnemyId)
+        {
+            return !focusOn || targetId == null || legEnemyId == null || targetId == legEnemyId;
+        }
+    }
+}

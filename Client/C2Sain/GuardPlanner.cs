@@ -11,7 +11,9 @@
 //
 // Called by TeamModes: BeginPlan when a squad's guard plan is made or remade (no plan yet, the player
 // moved, a contact report arrived or expired, or a bot died), PlanDefend and ShiftDefend (Defend Me,
-// still made in one frame) and DescribePost for the diagnostic log's line per post. Uses Unity's navmesh
+// still made in one frame) and DescribePost for the diagnostic log's line per post; since fork v19
+// SquadDefend calls PlanSupport for a Defend Me helper's support spot, and the contact the guard plan
+// faces may be the squad's target. Uses Unity's navmesh
 // and physics queries and MCS's cached navmesh triangulation (CommandUtils.GetNavMeshVertices). Reads
 // and writes no files.
 //
@@ -67,7 +69,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// </summary>
         public bool Covered;
 
-        /// <summary>Which plan made it, for the overlay: detail, approach, gap, solo, fan or defend.</summary>
+        /// <summary>Which plan made it, for the overlay: detail, approach, gap, solo, fan, defend or (fork v19) support.</summary>
         public string Kind;
 
         /// <summary>Yaw of the sector the spot was searched in; a Defend Me shift searches the same sector again.</summary>
@@ -407,6 +409,48 @@ namespace MiyakoCarryService.Client.C2Sain
                     && C2Nav.TryCompletePath(botPos, p, out var corners)
                     && C2Nav.PathLength(botPos, corners) <= SHIFT_MAX_PATH,
                 GuardFormation.YawOf(look.x, look.z));
+        }
+
+        /// <summary>
+        /// Fork v19, the plan's G3: a support spot for a bot answering a Defend Me help call, in the caller's sector, between
+        /// <paramref name="minFromCaller"/> and <paramref name="maxFromCaller"/> m from the caller, with a complete path from the
+        /// helper, clear of the other bots' spots and of the player's line of fire, behind cover where there is any. When that
+        /// search finds nothing, a follow spot near the caller (C2Nav.TryPickFollowSpot, 1.5-4 m from it). Null when neither does.
+        /// Made in one frame (one help call, or a Defend plan made again).
+        /// </summary>
+        /// <param name="player">The player's position.</param>
+        /// <param name="look">The player's view direction now, kept clear.</param>
+        /// <param name="callerPost">The caller's Defend plan post, or null.</param>
+        /// <param name="callerPos">The caller's position.</param>
+        /// <param name="helperPos">The helper's position.</param>
+        /// <param name="botCount">Living carry bots in the squad.</param>
+        /// <param name="indoors">True inside the game's indoor zones.</param>
+        /// <param name="others">The other bots' spots (the helper's own excluded).</param>
+        public static GuardPost PlanSupport(Vector3 player, Vector3 look, GuardPost callerPost, Vector3 callerPos, Vector3 helperPos, int botCount,
+            bool indoors, List<GuardPost> others, float minFromCaller, float maxFromCaller)
+        {
+            var toCaller = callerPos - player;
+            var yaw = callerPost != null ? callerPost.SectorYaw : GuardFormation.YawOf(toCaller.x, toCaller.z);
+            var reach = Mathf.Max(DEFEND_MAX, new Vector2(toCaller.x, toCaller.z).magnitude + maxFromCaller);
+            CollectObjects(player, reach + 2f, _syncObjects);
+            var spot = BestSpot(_syncObjects, player, yaw, Mathf.Max(DefendWindow(botCount), 90f), DEFEND_MIN, reach, null, indoors, others, "support",
+                p =>
+                {
+                    var fromCaller = Vector3.Distance(p, callerPos);
+                    return fromCaller >= minFromCaller && fromCaller <= maxFromCaller && C2Nav.TryCompletePath(helperPos, p, out _);
+                },
+                GuardFormation.YawOf(look.x, look.z));
+            if (spot != null)
+            {
+                return spot;
+            }
+            if (!C2Nav.TryPickFollowSpot(callerPos, helperPos, out var near, out _))
+            {
+                return null;
+            }
+            var watch = near - player;
+            watch.y = 0f;
+            return new GuardPost { Spot = near, Watch = watch.sqrMagnitude > 0.01f ? watch.normalized : look, Covered = false, Kind = "support", SectorYaw = yaw };
         }
 
         /// <summary>Half-width (degrees) of each Defend Me sector: the whole circle for one bot, an even share otherwise.</summary>

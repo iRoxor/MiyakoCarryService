@@ -33,6 +33,7 @@ namespace MiyakoCarryService.Client.C2Sain
             (EPhraseTrigger.Covering, 144f),
             (EPhraseTrigger.LostVisual, 145f),
             (EPhraseTrigger.NoisePhrase, 146f),
+            (EPhraseTrigger.NeedHelp, 147f), // Fork v19: a Defend Me bot calling for help (SquadDefend).
         };
 
         /// <summary>Team Stance ▸ Passive (fork v18): the whole squad never fires past the Passive range, and within it only at an enemy that attacked first (Core/HoldFire.cs).</summary>

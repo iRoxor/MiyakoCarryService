@@ -6,8 +6,9 @@
 // and Regroup commands (CommandMgr). Writes BotForkState.C2Active / C2Reason. Since fork v17 it also runs the bot's
 // recall (Core/BreakOff.cs): it keeps the C2 layer in charge while the bot is recalled, ends the recall on arrival or
 // when the bot stops making progress (starting the chase leash's no-chase grace, RecallRules.OnEnd), cancels it when
-// another command gives the bot a task, and begins a Leash recall for an Aggressive bot that has been beyond its leash
-// range for 2 s (Core/LeashRules.cs LeashPull), whatever layer has the bot. While an Aggressive bot walks a flank leg,
+// another command gives the bot a task, and begins a Leash recall for a bot that has been beyond its stance's fight
+// radius for 3 s while the squad fights (Core/LeashRules.cs LeashPull; since fork v19, before it an Aggressive bot beyond
+// its leash range for 2 s in any mode), whatever layer has the bot. While an Aggressive bot walks a flank leg,
 // the Guard layer keeps it whatever the squad's mode (EngageTactics.OnFlankLeg; before fork v11 any running Engage
 // order did). With "Debug: diagnostic log" on it writes the "recall:" lines. Reads and writes no files.
 //
@@ -18,7 +19,7 @@
 //   19 Guard (McsGuardLayer)    -- the floor when nothing above is active
 //
 // Log lines (read by .for-claude-to-reference/tools/mcs_follow_stats.py and mcs_fork_log_summary.py; <bot> is the nickname):
-//   recall: <bot> started (<Break off|Regroup|leash>), <N> m from you
+//   recall: <bot> started (<Break off|Regroup|fight radius>), <N> m from you   ("leash" in v17 and v18 logs)
 //   recall: <bot> ended after <S> s: arrived <N> m from you[; no chasing or flanking for <G> s]
 //   recall: <bot> ended after <S> s: gave up <N> m from you, <T> s without getting closer (best <B> m)[; no chasing or flanking for <G> s]
 //   recall: <bot> cancelled after <S> s by <what>
@@ -142,9 +143,10 @@ namespace MiyakoCarryService.Client.C2Sain
             var fork = data.Fork;
             var now = Time.time;
             var distance = Vector3.Distance(botOwner.Position, data.LeadPlayer.Position);
-            var rangeLimit = EngageTactics.RangeLimit(EngageTactics.CurrentStance(fork));
-            var hasRange = rangeLimit > 0f && !float.IsPositiveInfinity(rangeLimit);
+            var radius = EngageTactics.FightRadius(EngageTactics.CurrentStance(fork));
+            var hasRadius = radius > 0f && !float.IsPositiveInfinity(radius);
             var ownJob = data.HasAnyIntent(C2TaskIntents);
+            var mode = TeamModes.Get(data.McsAILeadPlayer)?.Mode ?? TeamMode.C2;
 
             if (fork.BreakOff.Active)
             {
@@ -154,13 +156,13 @@ namespace MiyakoCarryService.Client.C2Sain
                     // Force Teleport...). The recall commands clear every other intent when they begin, so a task intent here is new.
                     CancelRecall(botOwner, fork, now, DescribeIntent(FirstTaskIntent(data)));
                 }
-                else if (fork.BreakOff.Kind == RecallKind.Leash && !hasRange)
+                else if (fork.BreakOff.Kind == RecallKind.Leash && !hasRadius)
                 {
-                    CancelRecall(botOwner, fork, now, "a stance change (no leash range any more)");
+                    CancelRecall(botOwner, fork, now, "a stance change (no fight radius any more)");
                 }
                 else
                 {
-                    RefreshRecall(rangeLimit);
+                    RefreshRecall(radius);
                     var end = fork.BreakOff.Update(now, distance, _recall);
                     if (end == RecallEnd.None)
                     {
@@ -171,9 +173,10 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
             }
 
-            // Fork v17: an Aggressive bot that has stayed beyond its leash range for 2 s is recalled, in whatever layer it is. A bot on
-            // a command of its own is left alone (the user sent it there).
-            if (fork.Pull.Update(now, distance, rangeLimit, !fork.BreakOff.Active && !ownJob, EngageTactics.LeashTunables))
+            // Fork v19 (v17: an Aggressive bot beyond its leash, in any mode): a bot that has stayed beyond its stance's fight radius
+            // for 3 s while the squad fights is recalled, in whatever layer it is. A bot on a command of its own is left alone (the user
+            // sent it there).
+            if (fork.Pull.Update(now, distance, radius, mode == TeamMode.Combat, !fork.BreakOff.Active && !ownJob, EngageTactics.LeashTunables))
             {
                 BeginRecall(botOwner, data, RecallKind.Leash);
                 reason = "break off";
@@ -182,13 +185,12 @@ namespace MiyakoCarryService.Client.C2Sain
 
             // Fork v11: only a flank leg holds C2 off whatever the squad's mode. Before v11 any running Engage order did; a stance is
             // permanent, so that would stop Aggressive bots ever following.
-            if (EngageTactics.OnFlankLeg(botOwner, fork, now, distance))
+            if (EngageTactics.OnFlankLeg(botOwner, data, now, distance))
             {
                 reason = "flanking";
                 return false;
             }
 
-            var mode = TeamModes.Get(data.McsAILeadPlayer)?.Mode ?? TeamMode.C2;
             switch (mode)
             {
                 case TeamMode.C2:
@@ -220,18 +222,18 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// Copies the arrival radius and the give-up time from their settings, and the Leash recall's arrival radius from the
-        /// stance's range, into the shared recall tunables.
+        /// Copies the arrival radius and the give-up time from their settings, and the Leash recall's arrival radius (the fight
+        /// radius times LeashRuleSettings.PullArriveShare), into the shared recall tunables.
         /// </summary>
-        /// <param name="rangeLimit">The bot's leash range (m).</param>
-        private static void RefreshRecall(float rangeLimit)
+        /// <param name="radius">The bot's fight radius (m).</param>
+        private static void RefreshRecall(float radius)
         {
             if (ForkConfig.BreakOffArriveRadius != null)
             {
                 _recall.ArriveRadius = ForkConfig.BreakOffArriveRadius.Value;
                 _recall.Timeout = ForkConfig.BreakOffTimeout.Value;
             }
-            _recall.LeashArriveRadius = LeashRules.PullArriveRadius(rangeLimit, EngageTactics.ReturnShare);
+            _recall.LeashArriveRadius = LeashRules.PullArriveRadius(radius, EngageTactics.LeashTunables.PullArriveShare);
         }
 
         /// <summary>

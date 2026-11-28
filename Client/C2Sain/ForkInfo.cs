@@ -942,11 +942,133 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    that mark enemies hostile, the stationary-weapon and no-SAIN gates and the menus run only in the game; TEST-BUILD-18.md lists
         ///    what to watch for.
         ///    Measured: nothing yet (no raid has run v18).
+        /// 19 (2026-11-28) Test build 19: the squad fights as one, around the player.
+        ///    Built on build 18 (commit ae67248e) from miyako-carry-service/PLAN-BUILD-19.md (the bot behavior session's plan, written
+        ///    2026-11-24 from the user's request and the evidence of the same day; the user confirmed its defaults then). Following,
+        ///    guard plans outside combat, hearing, the markers, the planner's timing and the new Passive's hold-fire are untouched.
+        ///    The user's request (2026-11-24): "Aside from that, we need the Carry bots to be more coordinated. Currently, they act as if
+        ///    they are multiple solo units rather than a group that can work together. In one of the Factory raids today (where I died to
+        ///    an F-1 grenade unluckily), it felt like my 4 Carry Bots were fighting 3 different fights and completely abandoned me since
+        ///    they had to be spread out in every which direction to fight in their engagements." Added the same day: "If the bots are in
+        ///    'Defend Me' mode, then we need to rethink how they act cohesively. It would be disastrous if every Carry Bot abandoned their
+        ///    patrol point to fight a single Scav. Perhaps we can make it so that if one Carry Bot witnesses/hears multiple hostiles, then
+        ///    they can ask for help from one of the other Carry Bots, and if it's a whole group of enemies, then the whole group would
+        ///    assist."
+        ///    Evidence (build 16, evidence/2026-11-24-build-16-customs-factory, Factory night raid 2, 142 s; the player died at 02:21 to a
+        ///    grenade): all four bots Aggressive; EngageTactics gave the base of fire to the first by profile id and made every other one a
+        ///    flanker against its own SAIN enemy; two walked 15 flank legs against about six enemy positions and the bots heard seven
+        ///    enemies between them. At the grenade the bots were 16-18 m (dodging), 18 m (in cover), 42 m (stuck off the navmesh, fixed by
+        ///    build 17) and 53 m (flanking a different enemy) from the player. SAIN picks each bot's enemy itself
+        ///    (SAINEnemyController.SelectEnemy); nothing shared a target.
+        ///    Measured baseline (distance from the player at brain changes while the squad was in Combat; tools/mcs_cohesion_stats.py
+        ///    reproduces these numbers from the saved logs): Customs and Interchange 363 samples, median 25 m, p75 45 m, p90 65 m,
+        ///    max 240 m, 50% over 25 m, 33% over 40 m; Factory 722 samples, median 15 m, p75 21 m, p90 34 m, max 61 m, 16% over 25 m,
+        ///    7% over 40 m.
+        ///    Changed (rules in Core/SquadFocus.cs, SquadRadius.cs, FlankTurn.cs, DefendHelp.cs, Stance.cs and LeashRules.cs, which the
+        ///    harness drives):
+        ///    A. A shared target (C2Sain/SquadCombat.cs, chosen twice a second from the enemies any carry bot knows): the highest class with
+        ///       a candidate, the nearest within it: 1 shot at the player in the last 10 s (a hit, or a bullet near them: build 18's hostile
+        ///       sources, now with their times); 2 the enemy of the player's latest contact report, 20 s; 3 hit a carry bot in the last
+        ///       5 s; 4 seen by a bot (now, or 1 s ago); 5 the nearest known. Kept unless a higher class than its present one appears, it
+        ///       dies, no bot has known where it is for 10 s, or a same-class enemy is at most 0.7 of its distance from the player. On a
+        ///       change every bot gets a squadmate sighting of it (A2). A postfix on SAIN's SAINEnemyController.SelectEnemy
+        ///       (Patches/SainSelectEnemyPatch.cs) replaces SAIN's pick with it when the bot knows it, it lies within the bot's fight
+        ///       radius + 20 m of the player, and SAIN's pick is no close direct threat (visible within 10 m, hit the bot in the last
+        ///       3 s, or SAIN is dog-fighting). Not in the new Passive; in Defend Me only for a helper (its caller's target) and in a
+        ///       group contact. Setting "Combat: fight as one" (SquadFocus, default on); off keeps v18's target choice.
+        ///    B. A fight radius from the player, "Combat: fight radius" (FightRadius, default 25 m, 10-80) for Passive, Reactive and
+        ///       Defensive, the Aggressive leash for Aggressive (its default moves from 100 to 40 m), none for Hyper-aggressive. B1: a bot
+        ///       beyond it for 3 s while the squad is in Combat gets a Leash recall that arrives at 0.6 of it, with no grace (v17-v18: an
+        ///       Aggressive bot beyond 100 m for 2 s in any mode, arriving at 50 m). B2: a chase whose enemy was last known beyond it is
+        ///       vetoed (the timed leash of Reactive and Defensive still applies). B3: a SeekCover to a cover point beyond it becomes None,
+        ///       and cover moves stay vetoed for 3 s (SAIN clears the point when the action stops, so without the hold the bot would
+        ///       flicker); ShiftCover's point cannot be read when the decision is made (SAIN picks it inside the action), so B3 leaves it,
+        ///       and B1 still holds the radius.
+        ///    C. Aggressive as a team: one flanker at a time (Core/FlankTurn.cs; the turn passes in profile-id order when a leg ends, the
+        ///       holder idles 5 s or finds no route; a lone bot may flank), only against the squad's target, a leg's end within 0.8 of the
+        ///       radius and ending past it (build 17's rules with the new radius); a running leg is dropped when the squad takes another
+        ///       target (FlankEnd.Target) or the Defend Me hold applies (FlankEnd.Hold). Every other Aggressive bot is base of fire: it
+        ///       holds or suppresses while the flanker moves, keeps SAIN's decisions within the radius otherwise; one of them says
+        ///       "Covering fire!" once per flank. v18: the first bot covered and every other one flanked, on alternating sides.
+        ///    D. In Combat, with a target and no contact report of the player's newer than 20 s, the guard plan faces the target (the
+        ///       planner's contact-report input), remade when the target changes or moves 8 m.
+        ///    G. Defend Me in a fight (C2Sain/SquadDefend.cs, Core/DefendHelp.cs). Hold: a bot neither helping nor in a group contact
+        ///       stands or freezes instead of chasing, flanking or moving to cover more than "Defend Me: hold radius" (default 8 m) from
+        ///       its spot; once beyond it, it gets None (shooting an enemy it sees), so the Guard layer walks it back. Counting: the
+        ///       distinct enemies seen or heard in 10 s within 40 m of a spot, each for the bot whose sector (the Defend plan's) its
+        ///       bearing from the player lies in. One helper at "call for help at" (default 2): the nearest bot facing none, sent to a
+        ///       support spot 3-8 m from the caller in its sector (GuardPlanner.PlanSupport), speaking "Need help over here!" / "On my
+        ///       way!"; the help ends when the caller faces fewer for 10 s or the helper's own side is threatened. A group contact at
+        ///       "whole squad at" (default 3) at one bot, or one more than that across the squad (4): every bot fights the squad's target,
+        ///       the Defend plan faces the group, the hold lifts (the fight radius stays); over after 15 s with no bot at the help number.
+        ///       Defend Me still ends 5 m away or on Regroup, and spots still shift.
+        ///    Settings: SquadFocus, FightRadius, DefendHoldRadius (8, 3-20), DefendHelpAt (2, 1-6), DefendGroupAt (3, 2-8);
+        ///    AggressiveLeash default 40; SETTINGS_VERSION 17 moves an untouched 100 to 40 once (StanceMigration.MigrateAggressiveLeash).
+        ///    Beyond the plan, found while building (the bot behavior session should look at them):
+        ///    - SAIN's pick also stays while SAIN's dog fight is active: SelectEnemy returns the dog-fight enemy and getDecision then
+        ///      decides DogFight whatever enemy was chosen, so replacing it would aim a dog fight at the squad's target.
+        ///    - Class 4 counts an enemy seen up to 1 s ago (a target stepping behind a post should not hand the squad to another enemy).
+        ///    - The plan's summary names "the one the player marked or is fighting"; its class list (A1), which this follows, counts the
+        ///      marked one (the contact report) only.
+        ///    - A helper on its way to its support spot is held around that spot until it first arrives (the plan did not say; with SAIN
+        ///      in charge a free helper would stay where it was). Then it is free.
+        ///    - The hold away from a spot gives None rather than Freeze (Freeze would keep a bot away for good; the plan says the Guard
+        ///      layer brings it back), and Freeze away becomes None; the squad's Surround and Search count as chases beside the plan's list.
+        ///    - A new flank leg tries both sides (v18 alternated sides by the bot's place, which one flanker no longer has).
+        ///    - A helper gets one squadmate sighting of its caller's target (the hook needs the bot to know it), as soon as someone
+        ///      has seen or heard it in the last 10 s; with "fight as one" off it gets none.
+        ///    - The squad-wide group threshold is "whole squad at" + 1 (4 with the default, as the plan's example).
+        ///    - The leash recall's log name changes from "leash" to "fight radius" (the kind stays Leash).
+        ///    Diagnostics (diagnostic log; tools/mcs_cohesion_stats.py, new, and mcs_fork_log_summary.py, mcs_follow_stats.py):
+        ///    - "focus: squad target <enemy> (<reason>), N m from you; was <enemy|none>" and "focus: squad target none (<reason>); was
+        ///      <enemy>" on each change.
+        ///    - "spread: squad of <player>: N enemy(ies) fought, target <enemy|none> | <bot>: d m (radius r m|no radius), enemy <e>, on
+        ///      target|knows target|target unknown|no target, fighting|not fighting, layer <l>, decision <d> | ..." every 5 s in Combat.
+        ///    - "recall: <bot> started (fight radius), N m from you" ("leash" in v17-v18); "flank leg ended: Target|Hold".
+        ///    - "defend: <bot> calls for help (N enemies in its sector); <helper> is coming", "defend: <helper> is no longer needed by
+        ///      <bot>: <why>", "defend: <helper> is back at its spot", "defend: group contact (N enemies); the whole squad engages",
+        ///      "defend: group contact over", "defend: no support spot for <helper> near <caller>".
+        ///    - Plan headers may read "facing the squad target" or "facing the group".
+        ///    Records: no log field removed or repurposed. The recall kind's NAME "leash" is replaced by "fight radius" for the new pull,
+        ///    whose meaning also changed (every stance with a radius, in Combat, 3 s, 0.6 of the radius): the tools read both names.
+        ///    The AggressiveLeash setting keeps its key but now is also the Aggressive fight radius, with default 40.
+        ///    Pooling:
+        ///    - Does NOT pool with v18 or earlier: combat distances (the radius and the leash default changed); target choice and kills
+        ///      per bot (the squad's target); flank counts (one flanker now); Defend Me in combat (bots now hold their spots and
+        ///      reinforce in steps; before v19 SAIN took each bot wherever it wanted).
+        ///    - POOLS with v18 UNRESTRICTED: following outside combat, guard plans outside combat, hearing, markers, planner timing, and
+        ///      the new Passive's hold-fire counts.
+        ///    Falsifiers (written before any v19 raid; distances use the baseline's brain-change sampling):
+        ///    Distance from the player
+        ///    - on Factory, 16% or more of combat brain changes over 25 m (v16: 16%), or the median above 15 m;
+        ///    - on Customs, 50% or more over 25 m (v16: 50%).
+        ///    The shared target
+        ///    - "spread:" lines showing 2 or more distinct enemies fought for more than 30% of combat time while the target was known to
+        ///      those bots;
+        ///    - more than 6 target changes per minute of combat.
+        ///    Aggressive: with 3 or more Aggressive bots, two flank legs running at once.
+        ///    Distance and close threats
+        ///    - any bot more than its radius + 10 m from the player for more than 10 s in combat, Hyper-aggressive excepted;
+        ///    - a bot killed by an enemy within 10 m that was not its target while it fought the squad's target (the death line, the user).
+        ///    The user: still feeling abandoned in fights, or bots bunched so close that one grenade catches several.
+        ///    Defend Me
+        ///    - more than one bot leaving its spot (beyond the hold radius) while a single enemy is in contact;
+        ///    - a bot facing 2 or more without a helper for more than 10 s while another faced none (the log cannot show this: it
+        ///      names counts only at help calls and group contacts, so it takes the user's account);
+        ///    - a group contact that leaves any bot at its own spot for more than 10 s;
+        ///    - helpers not back at their spots 20 s after their help ends;
+        ///    - the user's view: bots abandoning their spots for a lone Scav, or a spot overrun while others stood idle.
+        ///    Errors: any exception naming SquadFocus, DefendHelp, SquadCombat, SquadDefend, the SelectEnemy postfix or EngageTactics.
+        ///    Gates that cannot see the game (what the harness does not reach): reading SAIN's enemy records and cover points, the
+        ///    SelectEnemy postfix applying and SAIN obeying its result, the shared sightings, the Unity side of Defend Me (support spots,
+        ///    voice lines), the guard plan facing the target and the one-flanker turn driving real legs run only in the game;
+        ///    TEST-BUILD-19.md lists what to watch for.
+        ///    Measured: nothing yet (no raid has run v19).
         /// </summary>
-        public const int ForkVersion = 18;
+        public const int ForkVersion = 19;
 
         /// <summary>Short label used in logs and the overlay.</summary>
-        public const string Label = "C2/SAIN fork v18";
+        public const string Label = "C2/SAIN fork v19";
 
         /// <summary>
         /// The assembly's version stamp, "1.1.4.100+&lt;first 8 characters of the commit it was built from&gt;", written into the

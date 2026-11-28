@@ -3,15 +3,19 @@
 //
 // The stance replaces the Engage Enemy orders and the allowed-personalities setting (the user's spec,
 // 2026-11-08, with their answers of 2026-11-09). Fork v18 renamed the v11 Passive to Reactive and added a
-// new Passive (the user's request and answers of 2026-11-24; the rules are in HoldFire.cs). Callers:
+// new Passive (the user's request and answers of 2026-11-24; the rules are in HoldFire.cs). Fork v19 gave
+// each stance a fight radius (StanceRules.FightRadius; the user's squad-cohesion request of 2026-11-24).
+// Callers:
 //   - ForkConfig.Stance holds the squad stance; the Team ▸ Combat ▸ Stance commands write it, so the
 //     last squad stance carries over to the next raid. BotForkState.StanceOverride holds a stance set
 //     from one bot's own menu, for that raid only (carry bots expire and are rebuilt, so nothing is
 //     stored against one). StanceRules.Effective combines the two. ForkConfig.MigrateDefaults calls
-//     StanceMigration once to turn a Passive saved before v18 into Reactive.
+//     StanceMigration once to turn a Passive saved before v18 into Reactive, and once to move an
+//     untouched 100 m Aggressive leash to 40 m (v19).
 //   - DecisionPolicy asks what the stance allows on every SAIN decision; EngageTactics lends the
 //     stance's personality and runs the Aggressive and Hyper-aggressive tactics; SainGrenadePatch
-//     blocks SAIN's grenade throws where the stance forbids them.
+//     blocks SAIN's grenade throws where the stance forbids them. C2Gate and SquadCombat read the fight
+//     radius.
 //   - TeamModes keeps one ReactiveGate per squad and ticks it twice a second.
 // Unity-free so the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it.
 // Reads and writes no files.
@@ -90,14 +94,25 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// </summary>
         public float PassiveRange = 15f;
 
-        /// <summary>Aggressive: metres from the player within which a bot may chase freely. The user's figure: about 100.</summary>
-        public float AggressiveLeash = 100f;
+        /// <summary>
+        /// Aggressive: metres from the player within which a bot fights and chases (its fight radius). Default 40 since fork v19;
+        /// before it 100, the user's figure of 2026-11-08 ("about 100"). In the build 16 raids of 2026-11-24 an Aggressive squad ran
+        /// far enough that the player died alone (PLAN-BUILD-19.md); the user confirmed 40 m the same day ("Defaults are fine").
+        /// </summary>
+        public float AggressiveLeash = 40f;
 
         /// <summary>
-        /// Aggressive: a bot cut off at the leash walks back until it is within this share of the leash
-        /// (0.5 = 50 m of a 100 m leash), so it does not hover at the edge chasing and turning back.
+        /// Aggressive: a bot whose chase the leash cut walks back until it is within this share of the leash
+        /// (0.5 = 20 m of a 40 m leash), so it does not hover at the edge chasing and turning back.
         /// </summary>
         public float ReturnShare = 0.5f;
+
+        /// <summary>
+        /// Fork v19, the "Combat: fight radius" setting: metres from the player within which Passive, Reactive and Defensive bots
+        /// fight in a fight. Default 25 (the user confirmed it 2026-11-24); the setting's range is 10-80. In build 16 the squad's
+        /// combat positions on Factory were past 25 m at 16% of brain changes, on Customs and Interchange at 50% (PLAN-BUILD-19.md).
+        /// </summary>
+        public float FightRadius = 25f;
     }
 
     /// <summary>What each stance allows. Pure functions.</summary>
@@ -191,6 +206,21 @@ namespace MiyakoCarryService.Client.C2Sain.Core
                 StanceLeash.Range => settings.AggressiveLeash,
                 StanceLeash.None => float.PositiveInfinity,
                 _ => 0f,
+            };
+        }
+
+        /// <summary>
+        /// Fork v19: how far from the player (m) the stance's bots fight while the squad is in combat: the fight radius for Passive,
+        /// Reactive and Defensive, the Aggressive leash for Aggressive, float.PositiveInfinity (no limit, as v11 specified) for
+        /// Hyper-aggressive. The leash pull, the chase and cover vetoes and the SAIN target hook read it.
+        /// </summary>
+        public static float FightRadius(CarryStance stance, StanceSettings settings)
+        {
+            return stance switch
+            {
+                CarryStance.Aggressive => settings.AggressiveLeash,
+                CarryStance.HyperAggressive => float.PositiveInfinity,
+                _ => settings.FightRadius,
             };
         }
 
@@ -296,6 +326,21 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         public static CarryStance Migrate(CarryStance saved, int savedSettingsVersion)
         {
             return savedSettingsVersion < PassiveSplitVersion && saved == CarryStance.Passive ? CarryStance.Reactive : saved;
+        }
+
+        /// <summary>The settings version at which the Aggressive leash's default moved from 100 to 40 m (fork v19).</summary>
+        public const int FightRadiusVersion = 17;
+
+        /// <summary>
+        /// The Aggressive leash to keep after loading a file written at <paramref name="savedSettingsVersion"/>: a file from before
+        /// fork v19 that still holds exactly the old default 100 (the user never moved it) gets the new default 40; any other value
+        /// stays, as does a 100 chosen in a later build.
+        /// </summary>
+        /// <param name="saved">The value read from the file.</param>
+        /// <param name="savedSettingsVersion">The file's SettingsVersion before this build raised it.</param>
+        public static float MigrateAggressiveLeash(float saved, int savedSettingsVersion)
+        {
+            return savedSettingsVersion < FightRadiusVersion && System.Math.Abs(saved - 100f) < 0.0001f ? 40f : saved;
         }
     }
 }

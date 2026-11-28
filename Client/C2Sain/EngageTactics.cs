@@ -3,26 +3,29 @@
 //
 // Since fork v11 the stance (Core/Stance.cs) drives everything here; the Engage Enemy orders, the
 // allowed-personalities setting and the order time limits are gone. EnsureStance and Apply are called by
-// DecisionPolicy from SAIN's decision prefix, about ten times a second per bot; CurrentStance by
-// DecisionPolicy, ForkCommands, SainGrenadePatch and ForkDebug. Writes the bot's fork state (applied
-// stance, tactics, flank leg, role) and, through SainBridge, SAIN's personality and search delay for the
-// bot. Reads and writes no files.
+// DecisionPolicy from SAIN's decision prefix, about ten times a second per bot; OnFlankLeg by C2Gate; CurrentStance by
+// DecisionPolicy, ForkCommands, SainGrenadePatch, HoldFireGate, SquadCombat and ForkDebug; FightRadius by DecisionPolicy, C2Gate
+// and SquadCombat. Writes the bot's fork state (applied stance, tactics, flank leg, role), the squad's flank turn (SquadCombat) and,
+// through SainBridge, SAIN's personality and search delay for the bot. Reads and writes no files.
 //
 // Per stance (the user's spec, 2026-11-08, and mapping choice, 2026-11-09):
 //   - Passive (fork v18), Reactive (the v11 Passive) and Defensive: SAIN's Normal personality, SAIN's own search delay, no tactics.
 //   - Aggressive: Chad (in the user's preset: searches after ~16 s, pushes enemies that are reloading or
-//     hurt), search delay cut to TACTICAL_SEARCH_DELAY, and the tactics the old Engage Enemy ran:
-//       - roles among the squad's Aggressive bots, ordered by profile id: a lone bot flanks (the player
-//         is the base of fire); with two or more, the first is the base of fire and the rest flank,
-//         alternating sides;
-//       - base of fire: while any flanker is moving it does not advance; it lays SAIN's suppressing fire
-//         when SAIN has a suppression point, otherwise holds in cover;
+//     hurt), search delay cut to TACTICAL_SEARCH_DELAY, and the tactics the old Engage Enemy ran, as a team since fork v19:
+//       - at most one flanker at a time among the squad's Aggressive bots (a lone bot may flank; the player is its base of fire).
+//         The turn passes in profile-id order (Core/FlankTurn.cs): when a leg ends, the holder idles 5 s, or finds no route.
+//         Before v19 the first bot was the base of fire and every other one flanked;
+//       - every other bot is base of fire: while the flanker is moving it does not advance, and lays SAIN's suppressing fire
+//         when SAIN has a suppression point, otherwise holds in cover; with nobody flanking it keeps SAIN's decisions (within
+//         the fight radius). The first of them says "Covering fire!" once per flank;
 //       - flanker: walks a flank leg (run by McsGuardLayer) to a point picked by C2Nav.TryPickFlankSpot,
 //         then SAIN searches the last known position from there. SAIN has no flanking of its own
-//         (checked in SAIN 4.5.1). Since fork v17 the leash bounds the legs (Core/LeashRules.cs): none is planned
+//         (checked in SAIN 4.5.1). Since fork v19 a leg goes only against the squad's target (SquadCombat), and a running one
+//         is dropped when the squad takes another. Since fork v17 the leash bounds the legs (Core/LeashRules.cs): none is planned
 //         during a recall's no-chase grace, while the chase leash is returning the bot, when the bot is past 0.8 of the
 //         leash range from the player or the enemy past the whole range; a leg's end lies within 0.8 of the range;
-//         a running leg ends as Leash past the range and is dropped when a recall begins or its grace runs.
+//         a running leg ends as Leash past the range and is dropped when a recall begins or its grace runs. Since fork v19 a
+//         bot under the Defend Me hold plans none, and a running leg is dropped when the hold applies.
 //   - Hyper-aggressive: GigaChad or Wreckless (the reckless-personality setting), search delay cut to
 //     RECKLESS_SEARCH_DELAY; SAIN does the rest, as the old Engage Enemy Wrecklessly did.
 // The leash per stance is applied by DecisionPolicy, not here.
@@ -63,20 +66,24 @@ namespace MiyakoCarryService.Client.C2Sain
 
         private static readonly EngageSettings _settings = new();
         private static readonly List<BotOwner> _orderedBots = new();
+        private static readonly List<FlankMember> _flankMembers = new();
+
+        /// <summary>Fork v19: the flank turn's tunables (Core/FlankTurn.cs), the defaults.</summary>
+        private static readonly FlankTurnSettings _turnSettings = new();
 
         /// <summary>Fork v17: the leash-near-flank-legs tunables (Core/LeashRules.cs), the defaults; shared with C2Gate's leash pull.</summary>
         private static readonly LeashRuleSettings _leashRules = new();
 
-        /// <summary>Fork v17: the stance tunables RangeLimit reads, refreshed from the "Aggressive: leash" setting before each use.</summary>
+        /// <summary>
+        /// Fork v17: the stance tunables RangeLimit and FightRadius read, refreshed from the "Aggressive: leash" and (v19) "Combat:
+        /// fight radius" settings before each use.
+        /// </summary>
         private static readonly StanceSettings _rangeStance = new();
 
         private static McsMgr McsMgr => field ??= MgrAccessor.Get<McsMgr>();
 
         /// <summary>Fork v17: the leash-near-flank-legs tunables (Core/LeashRules.cs), read by C2Gate for the leash pull.</summary>
         internal static LeashRuleSettings LeashTunables => _leashRules;
-
-        /// <summary>Fork v17: the share of the leash range a Leash recall brings the bot back to (StanceSettings.ReturnShare, 0.5).</summary>
-        internal static float ReturnShare => _rangeStance.ReturnShare;
 
         /// <summary>
         /// The bot's stance now: its own override when it has one (this raid only), otherwise the squad
@@ -96,6 +103,17 @@ namespace MiyakoCarryService.Client.C2Sain
         {
             _rangeStance.AggressiveLeash = ForkConfig.AggressiveLeash?.Value ?? _rangeStance.AggressiveLeash;
             return StanceRules.RangeLimit(stance, _rangeStance);
+        }
+
+        /// <summary>
+        /// Fork v19: the stance's fight radius from the player (m), from the "Combat: fight radius" setting (Passive, Reactive,
+        /// Defensive) or the "Aggressive: leash" setting (Aggressive); infinity for Hyper-aggressive.
+        /// </summary>
+        public static float FightRadius(CarryStance stance)
+        {
+            _rangeStance.AggressiveLeash = ForkConfig.AggressiveLeash?.Value ?? _rangeStance.AggressiveLeash;
+            _rangeStance.FightRadius = ForkConfig.FightRadius?.Value ?? _rangeStance.FightRadius;
+            return StanceRules.FightRadius(stance, _rangeStance);
         }
 
         /// <summary>
@@ -197,16 +215,19 @@ namespace MiyakoCarryService.Client.C2Sain
             var botToPlayer = lead != null ? Vector3.Distance(botOwner.Position, lead.Position) : 0f;
             var rangeLimit = RangeLimit(CurrentStance(fork));
             var graceRunning = fork.Leash.GraceLeft(now) > 0f;
+            // Fork v19: the Defend Me hold, the squad's target and its flank turn.
+            var held = TeamModes.TryGetHold(data.McsAILeadPlayer, botOwner, out _);
+            var squadCombat = TeamModes.CombatOf(data.McsAILeadPlayer);
+            var focusOn = SquadCombat.FocusOn;
+            var targetId = squadCombat?.TargetId;
 
             if (order.FlankActive)
             {
                 var flankPoint = ToVector3(order.FlankPoint);
                 FlankEnd flankEnd;
-                if (graceRunning)
+                if (TryDropFlank(order, graceRunning, held, focusOn, targetId, fork.FlankEnemyId, out var dropped))
                 {
-                    // A recall just ended: no flank leg is continued during its no-chase time (before v17 the grace saw only chases).
-                    order.EndFlank(FlankEnd.Recall);
-                    flankEnd = FlankEnd.Recall;
+                    flankEnd = dropped;
                 }
                 else
                 {
@@ -223,10 +244,9 @@ namespace MiyakoCarryService.Client.C2Sain
                 LogDebug(botOwner, $"flank leg ended: {flankEnd}");
             }
 
-            GetRole(botOwner, data, out var index, out var count, out var anyFlanking);
-            if (count >= 2 && index == 0)
+            GetRole(botOwner, data, squadCombat?.Flank, now, out var isFlanker, out var count, out var anyFlanking, out var coveringVoice);
+            if (count >= 2 && !isFlanker)
             {
-                var wasCovering = fork.EngageRole == "cover";
                 fork.EngageRole = "cover";
                 reason = "aggressive: base of fire";
                 if (!visible && anyFlanking)
@@ -246,30 +266,35 @@ namespace MiyakoCarryService.Client.C2Sain
                         squad = ESquadDecision.None;
                     }
                 }
-                if (!wasCovering)
+                if (anyFlanking && coveringVoice && !fork.CoveringAnnounced)
                 {
                     Say(botOwner, EPhraseTrigger.Covering, "McsFork/CoveringFire");
                 }
+                fork.CoveringAnnounced = anyFlanking;
                 return true;
             }
 
             fork.EngageRole = "push";
             reason = "aggressive: push";
+            fork.CoveringAnnounced = false;
             var lastKnown = enemy?.KnownPlaces?.LastKnownPosition;
             if (ForkConfig.EngageFlanking.Value && lastKnown.HasValue && !visible && !underFire)
             {
                 var anchor = ToV3(lastKnown.Value);
                 var enemyToPlayer = lead != null ? Vector3.Distance(lastKnown.Value, lead.Position) : 0f;
+                var enemyId = enemy.EnemyProfileId;
                 // Fork v17: no leg while the grace runs, while the leash is bringing the bot back, or near the edge of the range.
+                // Fork v19: only the squad's one flanker, only against the squad's target, never while holding a Defend spot.
                 if (order.ShouldPlanFlank(anchor, _settings)
+                    && FlankRules.MayPlan(isFlanker, anyFlanking, held, focusOn, targetId, enemyId)
                     && LeashRules.CanPlanFlank(graceRunning, fork.Leash.Returning, botToPlayer, enemyToPlayer, rangeLimit, _leashRules))
                 {
-                    var preferredSide = count >= 2 ? (index % 2 == 1 ? -1 : 1) : 0;
                     var playerPos = lead != null ? lead.Position : botOwner.Position;
                     var spotLimit = lead != null ? LeashRules.FlankSpotLimit(rangeLimit, _leashRules) : float.PositiveInfinity;
-                    if (C2Nav.TryPickFlankSpot(botOwner.Position, lastKnown.Value, preferredSide, playerPos, spotLimit, out var spot, out var side))
+                    if (C2Nav.TryPickFlankSpot(botOwner.Position, lastKnown.Value, 0, playerPos, spotLimit, out var spot, out var side))
                     {
                         order.BeginFlank(ToV3(spot), anchor, side, now);
+                        fork.FlankEnemyId = enemyId;
                         solo = ECombatDecision.None;
                         squad = ESquadDecision.None;
                         fork.EngageRole = side < 0 ? "flank L" : "flank R";
@@ -280,6 +305,7 @@ namespace MiyakoCarryService.Client.C2Sain
                     else
                     {
                         order.MarkFlankUnavailable(anchor);
+                        squadCombat?.Flank.Pass();
                         LogDebug(botOwner, "no flank route; pushing straight");
                     }
                 }
@@ -288,18 +314,37 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
+        /// Fork v19 (v17 had the first reason only): ends a running flank leg for a reason the leg itself does not test: the recall's
+        /// no-flank grace is running, the Defend Me hold applies to the bot, or the squad has moved to another target. Writes the
+        /// bot's flank state.
+        /// </summary>
+        /// <param name="why">The reason it was dropped.</param>
+        /// <returns>True when the leg was dropped.</returns>
+        private static bool TryDropFlank(EngageOrder order, bool graceRunning, bool held, bool focusOn, string targetId, string legEnemyId, out FlankEnd why)
+        {
+            // A recall just ended: no flank leg is continued during its no-chase time (before v17 the grace saw only chases).
+            why = graceRunning ? FlankEnd.Recall
+                : held ? FlankEnd.Hold
+                : !FlankRules.LegStillOnTarget(focusOn, targetId, legEnemyId) ? FlankEnd.Target
+                : FlankEnd.None;
+            return why != FlankEnd.None && order.EndFlank(why);
+        }
+
+        /// <summary>
         /// Whether the bot is walking a flank leg, which keeps the C2 layer off whatever the squad's mode
         /// (called by C2Gate). Also ends a leg that no SAIN decision is ticking: on arrival, after the
-        /// leg's time limit, when the bot's stance no longer runs tactics, and, since fork v17, when the
-        /// bot is beyond the stance's leash range from the player or a recall's no-flank grace is running.
+        /// leg's time limit, when the bot's stance no longer runs tactics, since fork v17, when the
+        /// bot is beyond the stance's leash range from the player or a recall's no-flank grace is running,
+        /// and, since fork v19, when the Defend Me hold applies to the bot or the squad has another target.
         /// Logs a leg that ends here.
         /// </summary>
         /// <param name="botOwner">The carry bot.</param>
-        /// <param name="fork">Its fork state.</param>
+        /// <param name="data">Its MCS data.</param>
         /// <param name="now">Game time in seconds.</param>
         /// <param name="distanceToPlayer">Metres from the bot to the player.</param>
-        public static bool OnFlankLeg(BotOwner botOwner, BotForkState fork, float now, float distanceToPlayer)
+        public static bool OnFlankLeg(BotOwner botOwner, McsBotPlayerData data, float now, float distanceToPlayer)
         {
+            var fork = data.Fork;
             var order = fork.Engage;
             if (!order.FlankActive)
             {
@@ -313,10 +358,10 @@ namespace MiyakoCarryService.Client.C2Sain
                 LogDebug(botOwner, "flank leg dropped: stance changed");
                 return false;
             }
-            if (fork.Leash.GraceLeft(now) > 0f)
+            if (TryDropFlank(order, fork.Leash.GraceLeft(now) > 0f, TeamModes.TryGetHold(data.McsAILeadPlayer, botOwner, out _), SquadCombat.FocusOn,
+                    TeamModes.CombatOf(data.McsAILeadPlayer)?.TargetId, fork.FlankEnemyId, out var dropped))
             {
-                order.EndFlank(FlankEnd.Recall);
-                LogDebug(botOwner, $"flank leg ended: {FlankEnd.Recall}");
+                LogDebug(botOwner, $"flank leg ended: {dropped}");
                 return false;
             }
             var end = order.UpdateFlank(now, Vector3.Distance(botOwner.Position, ToVector3(order.FlankPoint)), false, false, distanceToPlayer, RangeLimit(stance), _settings);
@@ -339,12 +384,13 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// This bot's place among the squad's bots running the tactical kind (Aggressive stance), ordered
-        /// by profile id, how many there are, and whether another of them is walking a flank leg.
+        /// This bot's role among the squad's bots running the tactical kind (Aggressive stance), ordered by profile id: whether it is
+        /// the one flanker (fork v19, FlankTurn; a lone one always), how many there are, whether another of them is walking a flank
+        /// leg, and whether it is the covering voice (the first of them that is not the flanker). Advances the squad's flank turn.
         /// </summary>
-        private static void GetRole(BotOwner self, McsBotPlayerData data, out int index, out int count, out bool anyOtherFlanking)
+        private static void GetRole(BotOwner self, McsBotPlayerData data, FlankTurn turn, float now, out bool isFlanker, out int count,
+            out bool anyOtherFlanking, out bool coveringVoice)
         {
-            index = 0;
             anyOtherFlanking = false;
             _orderedBots.Clear();
             foreach (var member in McsMgr.GetAllAliveMcsSquadMembersByMcsLeadId(data.LeadPlayer.ProfileId))
@@ -363,15 +409,24 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             _orderedBots.Sort((a, b) => string.CompareOrdinal(a.ProfileId, b.ProfileId));
             count = _orderedBots.Count;
-            for (var i = 0; i < count; i++)
+            _flankMembers.Clear();
+            foreach (var owner in _orderedBots)
             {
-                if (_orderedBots[i] == self)
+                _flankMembers.Add(new FlankMember { Id = owner.ProfileId, LegRunning = owner.GetMcsBotPlayerData().Fork.Engage.FlankActive });
+            }
+            var holder = turn?.Update(now, _flankMembers, _turnSettings);
+            isFlanker = FlankRules.IsFlanker(self.ProfileId, holder, count);
+            coveringVoice = false;
+            foreach (var owner in _orderedBots)
+            {
+                if (owner.ProfileId != holder)
                 {
-                    index = i;
+                    coveringVoice = owner == self;
                     break;
                 }
             }
             _orderedBots.Clear();
+            _flankMembers.Clear();
         }
 
         /// <summary>Has the bot say a voice line with a fork subtitle.</summary>

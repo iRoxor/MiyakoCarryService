@@ -14,10 +14,11 @@
 // bullet-line test where the vanilla value is 1. A near miss is now judged by the bullet's whole path, from where this flight began
 // to where it hit, and marks its shooter hostile only when the shooter is aiming at the squad.
 //
-// Revised before release (PLAN-BUILD-20.md, addendum 2026-11-29; the first v20 DLL, built from commit f2f97a27, was never
-// installed): a shot whose root started more than 5 m from its shooter is not judged (I3: an explosion's fragments); a bullet adds
-// its shooter as an enemy only when the shooter aims at the squad, calls the squad only when it aims at the squad or is an enemy
-// already (I1), and does either at most once per shooter and squad every 0.5 s (I4).
+// Revised before release (PLAN-BUILD-20.md, addendum 2026-11-29; the DLLs of the earlier v20 commits, f2f97a27 and d3fc4fb3,
+// were never installed): a shot whose root started more than 5 m from its shooter is not judged (I3: an explosion's fragments); a
+// bullet adds its shooter as an enemy only when the shooter aims at the squad, calls the squad only when it aims at the squad or is
+// an enemy already (I1), and does either at most once per shooter and squad every 0.5 s (I4). A shooter the fork never fights is not
+// added at all (I8, part 2).
 
 using System.Collections.Generic;
 
@@ -26,7 +27,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     /// <summary>What a bullet that passed near a squad's bots does to the enemy lists (<see cref="NearMiss.Respond"/>).</summary>
     public struct NearMissResponse
     {
-        /// <summary>Add the shooter to the group of a bot it passed that does not count it as an enemy yet.</summary>
+        /// <summary>Add the shooter to the group of a bot it passed that does not count it as an enemy yet, making room first.</summary>
         public bool Add;
 
         /// <summary>Call the squad to the shooter (McsAILeadPlayer.CalcGoalEnemy).</summary>
@@ -108,15 +109,19 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// scav firing at a PMC past a bot turned the squad on the scav's group. It is the rule MCS applies to scav targets in Scav
         /// raids (Mgrs/PlayerDataMgr.cs, copied in C2Sain/ContactReports.cs: fight one only when the player's group counts it as an
         /// enemy), applied to every shooter.
+        /// A shooter the fork never fights (<paramref name="forbidden"/>) is not added (addendum part 2, I8): AddEnemyPatch would
+        /// refuse it anyway, but only after room had been made for it, which can evict an enemy; CalcGoalEnemy returns at once for it.
         /// </summary>
         /// <param name="aimsAtSquad">The shooter's goal enemy is the squad's player or one of its carry bots (AimsAtSquad).</param>
         /// <param name="someGroupLacksIt">The group of some bot the bullet passed does not count the shooter as an enemy.</param>
         /// <param name="someGroupCountsIt">The group of some bot the bullet passed counts it as an enemy.</param>
-        public static NearMissResponse Respond(bool aimsAtSquad, bool someGroupLacksIt, bool someGroupCountsIt)
+        /// <param name="forbidden">The shooter is one the fork never fights (Tools.IsForbiddenEnemy: the BTR gunner, Zryachiy and
+        /// his guards).</param>
+        public static NearMissResponse Respond(bool aimsAtSquad, bool someGroupLacksIt, bool someGroupCountsIt, bool forbidden)
         {
             return new NearMissResponse
             {
-                Add = aimsAtSquad && someGroupLacksIt,
+                Add = aimsAtSquad && someGroupLacksIt && !forbidden,
                 Call = aimsAtSquad || someGroupCountsIt,
             };
         }

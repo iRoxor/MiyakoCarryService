@@ -1075,6 +1075,9 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    staged and never installed, so no record carries it: ForkVersion stays 20, SETTINGS_VERSION stays 18 and the revised
         ///    build is the only v20. The user chose to fix them first ("Yes, fix first"). B, F and everything below describe the
         ///    revised build; I1-I6 say what changed from the first one.
+        ///    Revised a second time before release (2026-11-29, part 2 of the addendum, after the review of the second commit
+        ///    d3fc4fb3, whose DLL 7d0f57b8... was staged and never installed either): I8 added, I9's comments, I7 dropped. Still the
+        ///    only v20; ForkVersion and SETTINGS_VERSION unchanged.
         ///    The user's request (2026-11-28): "Can you analyze the Labs raid that just completed? I don't mind the results, but I want
         ///    a second eye on it just to make sure the systems are working properly." After the findings: "Go ahead and plan one after
         ///    the other." (this build, then build 21).
@@ -1107,7 +1110,8 @@ namespace MiyakoCarryService.Client.C2Sain
         ///       person when its path (from where this flight began, Shot.StartPosition: the muzzle or a ricochet's bounce point, to
         ///       the hit point) passes within 2.5 m of their chest (position + 1.2 m); a shot whose root started more than 5 m from
         ///       its shooter is skipped (I3). For a carry bot it passes, whoever it was aimed at: LastShotAtTime and near-miss
-        ///       suppression. Its shooter is added to the bot's group and the squad called to it (CalcGoalEnemy) as I1 and I4 allow.
+        ///       suppression. Its shooter is added to the bot's group and the squad called to it (CalcGoalEnemy) as I1, I4 and I8
+        ///       allow.
         ///       The shooter is marked hostile (ShotNearBot, or ShotNearPlayer for the player; v19's "shot at you" class) only when
         ///       its game goal enemy is that squad's player or one of its bots; such a mark on the player releases Reactive (I2).
         ///    C. No shot through the squad: C1, a postfix on both overloads of SAIN's CheckFriendlyFireStatus runs SAIN's own cast for
@@ -1151,6 +1155,19 @@ namespace MiyakoCarryService.Client.C2Sain
         ///        turn holder hands the turn on at once (the first build's wounded bots could still be sent on a flank, which is not a
         ///        SAIN chase). Hyper-aggressive is exempt; 0 turns it off. The setting's description no longer says otherwise.
         ///    I6. Falsifier B's count is a lower bound (below).
+        ///    I7. Dropped before building (part 2): a call to the squad for a bullet that passes only the player, from a shooter aiming
+        ///        at the squad, would add little. For a shooter aiming at the player, MCS's once-a-second check
+        ///        (PlayerDataMgr.CheckLeadPlayerSeenEnemies) already takes the nearest AI within 300 m whose goal enemy is the player
+        ///        and that sees them, can shoot them or is firing, marks it as the lead's aiming enemy (MarkLeadAimingEnemy: the squad
+        ///        is engaged for 2 s) and calls CalcGoalEnemy, so I7 would only call up to a second earlier. For a round aimed at a
+        ///        carry bot it would call the squad with no fight: CalcGoalEnemy alone starts none, since SAIN writes Enemy.Seen only
+        ///        from the bot's own vision (EnemyVisionClass.UpdateVisibleState, read with cecil 2026-11-29). Marking that shooter
+        ///        as aiming at the player would start one, but would feed MCS's lead-threat logic (McsBaseLayer) a false "aiming at
+        ///        you". I7 came from a part-1 note that missed MCS's check (corrected below).
+        ///    I8. A shooter the fork never fights (the BTR gunner, Zryachiy and his guards: Tools.IsForbiddenEnemy) is never added,
+        ///        so no enemy is evicted to make room for it; AddEnemyPatch refused the add only after that room had been made, and
+        ///        CalcGoalEnemy already returns at once for it.
+        ///    I9. The falsifiers of I1-I5 (below) and the corrected "Seen, not changed" line.
         ///    Beyond the plan, found while building (the bot behavior session should look at them):
         ///    - SAIN's second CheckFriendlyFireStatus overload is (target, fire port, direction, bot), not (origin, target, ...) as the
         ///      plan names it; the cast starts at the fire port, as SAIN's own code does.
@@ -1161,9 +1178,11 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    - E covers SAIN's own Freeze decision as well as the Freeze the hold gives (the plan's falsifier E names SAIN's Freeze).
         ///    - McsBaseLayer's "reach:" lines name bots through BotName too, and carry bots are registered when their profiles load.
         ///    Seen, not changed:
-        ///    - A bullet passing only the player (no carry bot within 2.5 m) from a shooter aiming at the squad marks it and releases
-        ///      Reactive but starts no fight: unless a bot engages within the 1.5 s window, the squad holds fire again, logged
-        ///      "holding fire again (combat over)" although no fight began.
+        ///    - A bullet passing only the player (no carry bot within 2.5 m): for a shooter aiming at the player (one that sees them,
+        ///      can shoot them or is firing), MCS's once-a-second check starts the fight within about a second (MarkLeadAimingEnemy
+        ///      and CalcGoalEnemy). A round aimed at a carry bot that passes only the player releases Reactive (I2) but starts no
+        ///      fight by itself: if no bot engages within the 1.5 s window, the squad holds fire again and logs "holding fire again
+        ///      (combat over)".
         ///    - A stray round still counts a bot it passes as shot at (LastShotAtTime), so it can start the squad's combat and release
         ///      Reactive ("a carry bot was shot at"); it adds no enemy (I1).
         ///    - McsMgr.UpdateMcsBotPlayerConfig still applies config changes to dead bots (intents and a voice line), which neither
@@ -1206,12 +1225,26 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    - F: a bot below 50% health in a SAIN chase decision in a stance other than Hyper-aggressive (Raid Review's positions
         ///      carry health and decision every 0.2 s).
         ///    - G: two profile ids printed under one name in a log.
+        ///    - Addendum I1: in a Scav raid, a carry bot hits an AI scav that had not first hit the squad, or sent a round near it
+        ///      while aiming at it (Raid Review's ballistic and kills tables, read against the "passive: ... is hostile" and
+        ///      "near miss:" lines).
+        ///    - Addendum I2: a "near miss: <enemy> -> you, ... (aiming at you|<bot>)" line while a Reactive squad holds fire, not
+        ///      followed within 1.5 s by "released to fight". "Holds fire" means no "released to fight" since its last "holding fire
+        ///      again", or since the raid began; the line is written only when the gate changes, so an already released squad writes
+        ///      none.
+        ///    - Addendum I3: a "near miss:" line naming a grenade's thrower in the second its blast hit near the squad, while the
+        ///      thrower fired no bullet then (Raid Review). Real gunfire skipped by the 5 m test shows up as falsifier B's first item.
+        ///    - Addendum I4: none a raid can show. The 0.5 s figure is not measured.
+        ///    - Addendum I5: a "flanking left|right" line for a bot, not Hyper-aggressive, whose health was below the wounded share
+        ///      at that moment (Raid Review positions, every 0.2 s); or a leg still running 1 s after the bot fell below it (no
+        ///      "flank leg ended: Wounded").
         ///    Errors: any exception naming FriendlyLine, NearMiss, DoorZones, DoorWatch, PlayHitEffectPatch, the friendly-fire postfix
         ///    (SainFriendlyFirePatches) or the lead's hit handler (GameLoop).
         ///    Gates that cannot see the game (what the harness does not reach): the Harmony prefix on PlayHitEffect and both
-        ///    friendly-fire postfixes applying, the fire ports and bones read, the shots' origins, the groups' enemy lists, SAIN's
+        ///    friendly-fire postfixes applying, the fire ports and bones read, the shots' origins, the groups' enemy lists, the near
+        ///    miss's Unity side giving the rule the forbidden test and making room only for an add (read in the source, not run), SAIN's
         ///    squad list, SAIN obeying the changed decisions, the hit handler running, and the door links (mcs_fork_patch_targets.py
-        ///    checks the targets exist); TEST-BUILD-20.md lists what to watch for.
+        ///    checks the targets exist and that source); TEST-BUILD-20.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v20).
         /// </summary>
         public const int ForkVersion = 20;

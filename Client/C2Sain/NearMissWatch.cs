@@ -7,9 +7,10 @@
 // For a carry bot the path passes within 2.5 m of, whoever the shooter aims at (what MCS meant to do, and never did):
 // LastShotAtTime (the bot counts as shot at: its squad goes into combat, Reactive releases, a flank stops) and a little
 // suppression. For each squad with such a bot, at most once per shooter every 0.5 s: the shooter is added to the group of one of
-// those bots that does not count it as an enemy yet, but only when it aims at the squad, and MCS's call to the squad
-// (CalcGoalEnemy: SAIN bots get a squadmate sighting) is made when it aims at the squad or is an enemy already. So a stray round
-// never makes an enemy, which matters in Scav raids.
+// those bots that does not count it as an enemy yet, but only when it aims at the squad and the fork may fight it (never the BTR
+// gunner, Zryachiy or his guards, so no room is made for them), and MCS's call to the squad (CalcGoalEnemy: SAIN bots get a
+// squadmate sighting) is made when it aims at the squad or is an enemy already. So a stray round never makes an enemy, which matters
+// in Scav raids.
 // The shooter is marked hostile (TeamModes.MarkHostile: the new Passive may answer it, it counts as shooting at you in the squad's
 // target choice, and a mark on the player releases Reactive) only when its goal enemy is that squad's player or one of its carry
 // bots: for a bot, ShotNearBot; for the player, ShotNearPlayer.
@@ -186,11 +187,11 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// For each squad with a bot the current bullet passed (fork v20 addendum I1 and I4, Core/NearMiss.cs Respond): adds the
-        /// shooter to one of those bots' groups that lacks it, when the shooter aims at the squad (AddEnemyPatch hands it, and its
-        /// group, on to every squad group), and calls the squad to it (CalcGoalEnemy) when it aims at the squad or is an enemy
-        /// already; both at most once per squad and shooter every 0.5 s. Otherwise changes nothing: no enemy is added, and none is
-        /// evicted to make room. Clears the squad list.
+        /// For each squad with a bot the current bullet passed (fork v20 addendum I1, I4 and I8, Core/NearMiss.cs Respond): adds
+        /// the shooter to one of those bots' groups that lacks it, when the shooter aims at the squad and is not one the fork never
+        /// fights (AddEnemyPatch hands it, and its group, on to every squad group), and calls the squad to it (CalcGoalEnemy) when it
+        /// aims at the squad or is an enemy already; both at most once per squad and shooter every 0.5 s. Otherwise changes nothing:
+        /// no enemy is added, and none is evicted to make room. Clears the squad list.
         /// </summary>
         /// <param name="shooter">Who fired.</param>
         /// <param name="aimId">The shooter's goal enemy's profile id, or null.</param>
@@ -199,7 +200,7 @@ namespace MiyakoCarryService.Client.C2Sain
         {
             foreach (var squad in _squads)
             {
-                var response = NearMiss.Respond(AimsAt(squad.Lead, aimId), squad.Lacking != null, squad.Counts);
+                var response = NearMiss.Respond(AimsAt(squad.Lead, aimId), squad.Lacking != null, squad.Counts, Tools.IsForbiddenEnemy(shooter));
                 if (!response.Any || !_enemyCalls.Due(squad.Lead.McsLeadPlayer?.ProfileId, shooter.ProfileId, now))
                 {
                     continue;

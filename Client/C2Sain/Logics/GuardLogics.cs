@@ -9,7 +9,9 @@
 //                      for 2 s, Core/ArrivalWatch.cs) the bot keeps trying but looks
 //                      around with the look scan instead. Uses the game's
 //                      GoToSomePoint node, so the game's door handling applies.
-//   GuardWatchLogic -- hold still, crouched, and watch: an enemy SAIN sees
+//   GuardWatchLogic -- hold still, crouched (since fork v21 at its post's pose: a
+//                      doorway stack's front bot crouched low, its back bot
+//                      standing), and watch: an enemy SAIN sees
 //                      first, then an unseen enemy this bot heard in the last
 //                      6 s (fork v8), then the squad's threat or contact report
 //                      if this guard's sector covers it (TeamModes.ShouldFaceThreat;
@@ -123,33 +125,33 @@ namespace MiyakoCarryService.Client.C2Sain.Logics
     /// <summary>Stands still and watches; see the file header for the look priority.</summary>
     public class GuardWatchLogic : McsBotBaseLogic
     {
-        /// <summary>
-        /// Pose level at every guard post (0 = full crouch, 1 = standing). Fork v3-v4 crouched only at
-        /// posts planned with cover and stood upright at the others. In the build-4 raids (2026-11-04),
-        /// bots standing upright at bare posts made up 212 of the 305 s that bots stood still in the
-        /// open for 5 s or more.
-        /// </summary>
-        private const float WATCH_POSE = 0.3f;
-
         /// <summary>Seconds a place where this bot itself heard an unseen enemy stays its look target (fork v8).</summary>
         private const float OWN_HEARD_MEMORY = 6f;
+
+        /// <summary>The pose level this watch last set (0 = full crouch, 1 = standing).</summary>
+        private float _pose;
 
         /// <summary>Created by BigBrain for one bot.</summary>
         public GuardWatchLogic(BotOwner botOwner) : base(botOwner)
         {
         }
 
-        /// <summary>Stops movement, resets the stuck timer's reference position, crouches, and starts a fresh look.</summary>
+        /// <summary>Stops movement, resets the stuck timer's reference position, takes the post's pose, and starts a fresh look.</summary>
         public override void Start()
         {
             BotOwner.Mover._lastPos = BotOwner.Position;
             BotOwner.StopMove();
-            BotOwner.SetPose(WATCH_POSE);
-            BotOwner.GetMcsBotPlayerData()?.Fork.Look.Restart();
+            var fork = BotOwner.GetMcsBotPlayerData()?.Fork;
+            // Fork v21: the post's pose (DoorStack: 0.3, a stack's front 0.1, its back 1); a follow spot's is 0.3.
+            _pose = fork?.GuardPose ?? DoorStack.WATCH_POSE;
+            BotOwner.SetPose(_pose);
+            fork?.Look.Restart();
             base.Start();
         }
 
-        /// <summary>Holds still and turns the head toward the current point of interest.</summary>
+        /// <summary>
+        /// Holds still, takes the post's pose when it changed (a new plan), and turns the head toward the current point of interest.
+        /// </summary>
         public override void Update(CustomLayer.ActionData data)
         {
             BotOwner.Sprint(false, false);
@@ -159,6 +161,11 @@ namespace MiyakoCarryService.Client.C2Sain.Logics
             // SAIN's own vision, not the game's EnemyInfo.IsVisible, which upstream MCS used to force
             // true when sharing the player's enemies (McsAILeadPlayer.CalcGoalEnemy).
             var mcsData = BotOwner.GetMcsBotPlayerData();
+            if (mcsData != null && Mathf.Abs(mcsData.Fork.GuardPose - _pose) > 0.01f)
+            {
+                _pose = mcsData.Fork.GuardPose;
+                BotOwner.SetPose(_pose);
+            }
             var sainEnemy = SainBridge.GetSain(BotOwner)?.GoalEnemy;
             if (sainEnemy != null && sainEnemy.IsVisible && sainEnemy.EnemyPlayer != null)
             {

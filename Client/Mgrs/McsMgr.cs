@@ -69,6 +69,9 @@ namespace MiyakoCarryService.Client.Mgrs
                     (_, _) => mcsAILeadPlayer
                 );
             }
+
+            // Fork v21: the squad's carry bots pass through each other, the one joining included (C2Sain/BotPassThrough.cs).
+            C2Sain.BotPassThrough.Join(mcsLeadPlayerId, GetAllMcsSquadMembersByMcsLeadId(mcsLeadPlayerId));
         }
 
         public int GetMcsBotPlayerIndex(MongoID mcsBotPlayerId, bool sequentialFill = false)

@@ -14,9 +14,11 @@
 // can reach when it has no path to the player (TryClosestReachable, for McsBaseLayer's follow and
 // ForceTeleportCommandAction) and tests whether the player is on the navmesh (OffMeshWatch, the plan
 // log). Since fork v12 the three searches TryPickFollowSpot, TryPickFlankSpot and TryClosestReachable run
-// inside timing scopes (ForkCost, switched on one by one in the F12 menu), so every caller is timed alike.
+// inside timing scopes (ForkCost, switched on one by one in the F12 menu), so every caller is timed alike. Since fork v21 the
+// callers may pass the door zones around the player, which follow spots then stay out of (Core/DoorZones.cs).
 // Reads and writes no files; uses Unity's navmesh and physics queries.
 
+using System.Collections.Generic;
 using MiyakoCarryService.Client.C2Sain.Core;
 using UnityEngine;
 using UnityEngine.AI;
@@ -85,28 +87,52 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// Picks a follow spot 1.5-4 m from the player, on the bot's side, in the player's space and
-        /// reachable by the bot. Up to eight random tries.
+        /// reachable by the bot. Up to eight random tries. Since fork v21, with door zones, a spot in one is refused, and one the
+        /// player stands in sends the tries to the player's side of it (DoorZones.AllowsFollowSpot), with up to 16 tries.
         /// </summary>
-        /// <param name="playerPos">The player's position.</param>
+        /// <param name="playerPos">The player's position (or, for a support spot, the caller's).</param>
         /// <param name="botPos">The bot's position.</param>
         /// <param name="spot">The chosen spot.</param>
         /// <param name="corners">The bot's path to it.</param>
-        public static bool TryPickFollowSpot(Vector3 playerPos, Vector3 botPos, out Vector3 spot, out Vector3[] corners)
+        /// <param name="doors">Fork v21: the door zones around the player; null or empty keeps build 20's rules.</param>
+        /// <param name="doorPlayer">Fork v21: where the player stands, when the spot is picked around someone else; null means
+        /// <paramref name="playerPos"/>.</param>
+        public static bool TryPickFollowSpot(Vector3 playerPos, Vector3 botPos, out Vector3 spot, out Vector3[] corners,
+            IReadOnlyList<PlanDoor> doors = null, Vector3? doorPlayer = null)
         {
             using (ForkCost.Begin(CostKind.FollowSpot))
             {
-                return PickFollowSpot(playerPos, botPos, out spot, out corners);
+                return PickFollowSpot(playerPos, botPos, out spot, out corners, doors, doorPlayer);
             }
         }
 
+        /// <summary>Follow-spot tries without door zones (build 20 and before), and with them, since some are refused.</summary>
+        private const int FOLLOW_TRIES = 8;
+        private const int FOLLOW_TRIES_WITH_DOORS = 16;
+
         /// <summary>The work of <see cref="TryPickFollowSpot"/>, which only adds the fork v12 timing scope around it.</summary>
-        private static bool PickFollowSpot(Vector3 playerPos, Vector3 botPos, out Vector3 spot, out Vector3[] corners)
+        private static bool PickFollowSpot(Vector3 playerPos, Vector3 botPos, out Vector3 spot, out Vector3[] corners,
+            IReadOnlyList<PlanDoor> doors, Vector3? doorPlayer)
         {
             var toBot = botPos - playerPos;
             toBot.y = 0f;
             var baseYaw = toBot.sqrMagnitude > 0.01f ? Mathf.Atan2(toBot.x, toBot.z) * Mathf.Rad2Deg : Random.Range(0f, 360f);
+            var zones = doors != null && doors.Count > 0 ? doors : null;
+            var lead = doorPlayer ?? playerPos;
+            var leadV3 = new V3(lead.x, lead.y, lead.z);
+            if (zones != null && !doorPlayer.HasValue)
+            {
+                var at = DoorZones.IndexAt(zones, leadV3);
+                if (at >= 0)
+                {
+                    // The player stands in a doorway: try on their side of it, not toward the bot, which may be on the other.
+                    var room = DoorZones.RoomSign(zones[at].Zone, leadV3);
+                    baseYaw = Mathf.Atan2(room * zones[at].Zone.AxisX, room * zones[at].Zone.AxisZ) * Mathf.Rad2Deg;
+                }
+            }
 
-            for (var attempt = 0; attempt < 8; attempt++)
+            var tries = zones != null ? FOLLOW_TRIES_WITH_DOORS : FOLLOW_TRIES;
+            for (var attempt = 0; attempt < tries; attempt++)
             {
                 var yaw = baseYaw + Random.Range(-90f, 90f);
                 var candidate = playerPos + Quaternion.Euler(0f, yaw, 0f) * Vector3.forward * Random.Range(1.5f, 4f);
@@ -114,7 +140,9 @@ namespace MiyakoCarryService.Client.C2Sain
                 {
                     continue;
                 }
-                if (!IsInPlayersSpace(playerPos, hit.position) || !TryCompletePath(botPos, hit.position, out corners))
+                if (!IsInPlayersSpace(playerPos, hit.position)
+                    || (zones != null && !DoorZones.AllowsFollowSpot(zones, leadV3, new V3(hit.position.x, hit.position.y, hit.position.z)))
+                    || !TryCompletePath(botPos, hit.position, out corners))
                 {
                     continue;
                 }

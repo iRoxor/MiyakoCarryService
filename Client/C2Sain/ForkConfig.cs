@@ -38,6 +38,8 @@ namespace MiyakoCarryService.Client.C2Sain
         public static ConfigEntry<bool> FollowTrail;
         public static ConfigEntry<float> FollowCatchUp;
         public static ConfigEntry<bool> ReachSnap;
+        public static ConfigEntry<bool> KeepDoorsClear;
+        public static ConfigEntry<bool> BotPassThrough;
         public static ConfigEntry<float> BreakOffArriveRadius;
         public static ConfigEntry<float> BreakOffTimeout;
         public static ConfigEntry<float> BreakOffGrace;
@@ -124,6 +126,9 @@ namespace MiyakoCarryService.Client.C2Sain
             GuardRadius = Float(plugin, "GuardRadius", 15f, 5f, 50f);
             GuardPostMin = Float(plugin, "GuardPostMin", 3f, 1.5f, 8f);
             GuardPostMax = Float(plugin, "GuardPostMax", 12f, 5f, 25f);
+            // Fork v21: posts and follow spots stay out of doorways, two guards of a doorway stack on one side, and a fight's cover
+            // moves into a doorway another bot holds are refused (Core/DoorZones.cs, DoorStack.cs, DoorClear.cs). Off is build 20.
+            KeepDoorsClear = Bool(plugin, "KeepDoorsClear", true);
             CombatEndDelay = Float(plugin, "CombatEndDelay", 10f, 3f, 60f);
             ChaseMinSeconds = Float(plugin, "ChaseMin", 3f, 0f, 30f);
             ChaseMaxSeconds = Float(plugin, "ChaseMax", 5f, 0f, 60f);
@@ -135,6 +140,8 @@ namespace MiyakoCarryService.Client.C2Sain
             // ground is put back on it (ReachSnap). Core/ReachWatch.cs, C2Sain/ReachWatch.cs.
             FollowCatchUp = Float(plugin, "FollowCatchUp", 10f, 0f, 120f);
             ReachSnap = Bool(plugin, "ReachSnap", true);
+            // Fork v21: the carry bots of one player stop colliding with each other, as with the player (C2Sain/BotPassThrough.cs).
+            BotPassThrough = Bool(plugin, "BotPassThrough", true);
             BreakOffArriveRadius = Float(plugin, "BreakOffArrive", 3f, 1.5f, 10f);
             // Fork v17: BreakOffTimeout now means seconds WITHOUT GETTING CLOSER (it was seconds since the start), and
             // BreakOffGrace's default is 30 (it was 10; MigrateDefaults moves a file that still holds 10).
@@ -215,7 +222,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// below Core.StanceMigration.PassiveSplitVersion (16): the move of a saved Passive to Reactive runs when the file's version
         /// is below that.
         /// </summary>
-        private const int SETTINGS_VERSION = 18;
+        private const int SETTINGS_VERSION = 19;
 
         /// <summary>
         /// BepInEx keeps the value already in the config file when a build changes a setting's default, so a new default
@@ -233,6 +240,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// far away. Only a file that still holds exactly 100 moves.
         /// Fork v20 (version 18): no default moved; the version marks the build that added WoundedShare, so a later change of its
         /// default can tell a file that has never seen it from one that kept it.
+        /// Fork v21 (version 19): no default moved; it marks the build that added KeepDoorsClear and BotPassThrough.
         /// Side effect: writes the config file when it moves a value, and records the version in the hidden SettingsVersion entry.
         /// Called at the end of <see cref="Bind"/>.
         /// </summary>

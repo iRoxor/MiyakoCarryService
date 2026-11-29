@@ -1246,11 +1246,136 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    squad list, SAIN obeying the changed decisions, the hit handler running, and the door links (mcs_fork_patch_targets.py
         ///    checks the targets exist and that source); TEST-BUILD-20.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v20).
+        /// 21 (2026-11-29) Test build 21: doorway CQB. Posts watch a doorway from farther back and off its axis, two bots on one
+        ///    doorway stack on one side of it (the front crouched, the back standing over its shoulder), and doorways are kept clear.
+        ///    Built on build 20 (commit bf703a20) from miyako-carry-service/PLAN-BUILD-21.md (the bot behavior session's plan of
+        ///    2026-11-28, updated 2026-11-29 for the points this build raised).
+        ///    The user's request (2026-11-28): "We have a notable problem with the bots clogging up the doorways. Having one in the
+        ///    doorway to cover a long angle is fine, but it is an issue when one or more other bots wants to also guard the other side
+        ///    of that doorway (threat of friendly fire) or want to move through it (physical blockage, threat of an enemy coming out of
+        ///    nowhere for an easy double/triple kill). Knowing some CQB tactics, the best choice here would be to take an unexpected
+        ///    angle watching the doorway while not hugging it, and for two or more personnel covering an entryway, the frontliners
+        ///    crouch down so the backliners can shoot over them."
+        ///    Why bots clogged doorways (the code at eefc8048; build 20 changed none of it):
+        ///    1. An approach post could stand 1.5 m from the opening and 0.75 m inside it, and a wall within 1 m beside it (the door
+        ///       frame) scored +1 against only 0.25 per metre of distance.
+        ///    2. A second guard on an approach scored +1.5 on the side opposite the first: two bots facing each other across the door.
+        ///    3. Detail, gap, fan, solo, Defend and helper spots had no door test, and a door frame counted as cover.
+        ///    4. Follow spots (1.5-4 m from the player) had none either; in the Labs raid's 140 indoor plans a bot got no post 88 times.
+        ///    5. MCS turns collision off only between each carry bot and the player, so a bot in a doorway stopped the others.
+        ///    6. In a fight nothing stopped several bots taking cover in one doorway.
+        ///    7. Every post used one pose, 0.3, so no bot stood to fire over a crouched one.
+        ///    Baseline: build 20's "doorway:" lines (shared-doorway runs, long stands). No v20 raid existed when this was built.
+        ///    Changed (rules in Core/DoorZones.cs, DoorStack.cs, DoorClear.cs, IndoorApproaches.cs, SquadRadius.cs and PassThrough.cs,
+        ///    which the harness drives):
+        ///    A. Every guard, Defend, shift, support and follow spot search gets the door zones within 20 m of the player: the door
+        ///       links near the player and the carry bots (C2Sain/DoorZoneSource.cs) and the tracer's doorway points with their width
+        ///       and inward direction (DoorZones.TryTraced; an indoor plan finds them whenever routes leave the room, and the squad
+        ///       keeps them for its later plans and follow spots). Zones whose centres are within 1 m are one (a door wins), at most
+        ///       12, nearest first. A zone's room side is the side the player stands on (on its plane, the side it was made toward).
+        ///       Doors count open or closed.
+        ///    B. Approaches of kind doorway or hallway, and any approach point in a zone, use the doorway profile
+        ///       (IndoorApproaches.DoorProfile): posts from 2.5 m (was 1.5), best 4 m (3.5) at 0.5 per metre (0.25), 1.5 m inside the
+        ///       opening (0.75), 30-60 deg off its axis (20-55), rings 2.5, 3.5, 4.5, 5.5 and 6 m, angles with 50 deg added; a wall
+        ///       beside a post scores only when it is more than 2 m from the opening's frame. Openings and stairs elsewhere keep
+        ///       build 20's numbers.
+        ///    C. No post and no follow spot stands in a zone (threshold or funnel; DoorZones.Allows and AllowsFollowSpot: approach
+        ///       posts, every BestSpot search and C2Nav's follow spots, which get 16 tries instead of 8 and, with the player in a zone,
+        ///       go to the player's side). One long angle per doorway is allowed: a spot in the threshold or the far funnel watching
+        ///       within 25 deg of straight out, with 12 m of clear view at 1.0 m, nobody else in the zone and no approach guard on it.
+        ///    D. Two on one doorway (Core/DoorStack.cs): the second guard of an approach goes behind the first on the same side, never
+        ///       opposite: 1.0-1.6 m farther along the front bot's sight line (the opening's centre through the front post) and
+        ///       0.5-0.7 m out from it, away from the axis. Its standing line (1.45 m fire port to 1.3 m in the opening) must pass the
+        ///       crouched front bot (top 1.1 m) by build 20's friendly-fire rule (0.45 m), and a spot that also passes a standing one
+        ///       (1.7 m) wins. The 2.5 m spacing does not apply between the two. At most 2 guards per doorway (approaches through one
+        ///       zone share the count; nothing stacks behind a long angle), so in a room with one door and four bots two stack on it
+        ///       and two stay by the player (the user may want more). Poses: front 0.1, back 1.0, every other post 0.3; the Guard
+        ///       layer's watch takes the post's pose.
+        ///       The box: the user's choice of 2026-11-29 ("Use option C") over the plan's. The plan's first box ("0.6-0.9 m farther
+        ///       from the axis") cleared a crouched front at only 29% of its spots and a standing one at 18%; 0.6-0.9 m out from the
+        ///       sight line clears 100% and 88%, 0.5-0.7 m 97% and 47% (a replica of FriendlyLine.Blocked over front posts 2.5-5.5 m
+        ///       out at 30-60 deg, 2026-11-29). With the standing preference either box gives 29 of 30 front spots a back spot clearing
+        ///       even a standing front, but 0.5-0.7 m leaves about 7 cm of margin (median, minimum 0) against 23 cm (minimum 13), so a
+        ///       bot standing off its post (it counts as there within 1.25 m) blocks more often. The other box is two constants away.
+        ///    D4. Settled: SAIN sets every bot's pose itself in a fight (PoseClass.ManualUpdate, every frame while its layers run and the
+        ///       bot has an enemy; StandAndShoot, Freeze and SeekCover also call SetPoseToCover; read with cecil 2026-11-29), so the
+        ///       fork adds no combat pose rule: the crouch holds while the Guard layer runs.
+        ///    E1. New setting "Movement: carry bots pass through each other" (on): the character colliders of every pair of carry bots
+        ///       following one player ignore each other, from the moment a bot joins and again twice a second; off restores the pairs
+        ///       the fork turned off (C2Sain/BotPassThrough.cs).
+        ///    E2/E3. Nobody stops in a doorway. MCS's follow (McsBrainLayer, reason "Mcs:LeaveDoorway"): a bot still in a threshold for
+        ///       2 s (under 0.3 m/s), or about to stop in a zone, walks on to a follow spot outside them (checked twice a second; a
+        ///       hold ends for a due stand). Guard layer: a bot still in a threshold for 2 s, not on a long-angle post, walks back to
+        ///       its post once when the post is clear and it is over 1.25 m short, else takes a follow spot until the plan changes.
+        ///       Never a bot on a command of its own (C2Gate.C2TaskIntents) or healing; the follow also leaves a bot recalled or
+        ///       kept in formation.
+        ///    F. A SeekCover (SAIN's, or the wounded rule's) whose cover point lies in a zone that another carry bot stands in or is
+        ///       moving to becomes None, reason "cover in a doorway another bot holds", with a latch of its own (the cover latch's 3 s).
+        ///       ShiftCover is left to SAIN: its point is picked after the decision.
+        ///    G. New setting "Guard: keep doorways clear" (on): off turns B, C, D, E2, E3 and F off, which is build 20's behaviour;
+        ///       E1 has its own setting, and the doorway measurement runs either way. SETTINGS_VERSION 19 (no default moved).
+        ///    Beyond the plan (the bot behavior session should look at them):
+        ///    - D1's box is the user's choice, 0.5-0.7 m out; the plan text says 0.6-0.9 m. The standing preference is a score bonus.
+        ///    - The two-per-doorway cap counts guards placed (DoorGuards), not GuardOrder's entries, so a failed first try does not
+        ///      cost the doorway its second guard.
+        ///    - A long angle is refused in a doorway an approach guard watches, and nothing stacks behind a long angle.
+        ///    - Posts are placed around the approach point and its direction, as before, not around the zone's centre.
+        ///    - E2/E3 also leave a healing bot, and the follow a recalled or formation bot (the plan names commands only).
+        ///    - E3 in the Guard layer sends a bot back to its post once before giving the post up; the walk out copies no pose.
+        ///    - E1 covers the character colliders only; it re-applies the pairs because Unity forgets them when a collider is
+        ///      switched off and on.
+        ///    - F judges SeekCover only, with its own latch, so a held doorway never reads as cover beyond the radius or the hold.
+        ///    - The planner differential: the rules went into the frozen build 11 planner too, calling the same Core code; without
+        ///      doors it still runs build 11's code unchanged.
+        ///    Seen, not changed:
+        ///    - E1's premise only half holds: the game's BotOwner.PreActivate calls ExcludeCollisions(), which already ignores
+        ///      collision with the bots then in BotsController.Bots; BotsList.Add only queues a new bot, so bots spawned together can
+        ///      miss each other (read with cecil 2026-11-29). The follow-stall falsifier may show little change.
+        ///    - A detail, Defend or gap spot can still stand against the wall right beside a door frame: the zone's threshold reaches
+        ///      only 0.3 m past each side of the opening (build 20's shape), the funnel 0.6 m.
+        ///    - A long angle will be uncommon: an approach post is never one (it stands at least 1.5 m inside the room), a fan post
+        ///      toward a contact report keeps 20 deg off your line to it, which a doorway toward it often lies on, and elsewhere a
+        ///      covered spot in the room usually scores higher. In the planner harness's rooms, only a passage as narrow as its door
+        ///      and a support spot pinned to a doorway produced one.
+        ///    Diagnostics (diagnostic log; both tools print a Build 21 section; older logs print as before):
+        ///    - "door zones: N (D doors, T traced)" after each plan's post lines.
+        ///    - Post lines end "; watches the doorway at <d> m, <a> deg off its axis" and "(stack front|stack back|long angle,
+        ///      doorway N)" where they apply.
+        ///    - The indoor line's status "guarded with its doorway" (another approach's guards watch it), "N in a doorway" among a
+        ///      post search's refusals, and "no stack spot: ..." reasons.
+        ///    - "doorway: <bot> moved out of a doorway (follow spot|post)"; "cover: <bot> refused cover in a doorway <other> holds"
+        ///      (at most once per bot every 10 s). Build 20's "doorway:" lines continue.
+        ///    Records: no log line removed or repurposed; the new words are added.
+        ///    Pooling:
+        ///    - Does NOT pool with v20: guard plans (post positions, kinds, the cover share, unguarded approaches), doorway runs and
+        ///      stands, follow stalls (bots pass through each other now), "stood still in the open", friendly-fire holds (stacks add
+        ///      them), SAIN's cover choices in fights.
+        ///    - Compare with v20, but do not pool: combat distances (posts move by a few metres).
+        ///    - POOLS with v20 UNRESTRICTED: target choice, hostility, near misses, the wounded rules, recalls, Defend Me help calls
+        ///      and group contacts.
+        ///    Falsifiers (written before any v21 raid; at least 30 min indoors on v20 and on v21):
+        ///    - Doorways: shared-doorway runs (2 or more bots in one zone for 2 s) per 10 min indoors not down by at least half
+        ///      against v20; any "stood in a doorway" line (3 s or more) for a bot in the Guard layer or MCS's follow not on a
+        ///      long-angle post, except a bot on a command of its own.
+        ///    - Placement: a plan with two guards of one approach on opposite sides of its axis; a stack whose back bot's line fails
+        ///      FriendlyLine; the share of unguarded indoor approaches up by more than 10 points against v20.
+        ///    - Fire: more friendly hits (Raid Review) than v20; "friendly fire: held fire" lines naming a stack partner more than 5
+        ///      times in one fight (the stack geometry does not work).
+        ///    - Movement: follow stalls (FollowWatch) up against v20.
+        ///    - The user: bots still blocking doors; bots standing in the open to keep out of doorways; stacks that look wrong; a back
+        ///      bot that never fires.
+        ///    Errors: any exception naming DoorZones, DoorStack, DoorZoneSource, DoorwayClear or the collision ignore
+        ///    (BotPassThrough).
+        ///    Gates that cannot see the game (what the harnesses do not reach): the door links and voxels read, the navmesh and
+        ///    colliders around real doors (the planner harness's rooms are flat boxes), SAIN's mover destination and cover point, the
+        ///    layers' walks out of doorways, SAIN obeying the cover veto, the poses taking effect and the collision ignore's effect;
+        ///    TEST-BUILD-21.md lists what to watch for.
+        ///    Measured: nothing yet (no raid has run v21).
         /// </summary>
-        public const int ForkVersion = 20;
+        public const int ForkVersion = 21;
 
         /// <summary>Short label used in logs and the overlay.</summary>
-        public const string Label = "C2/SAIN fork v20";
+        public const string Label = "C2/SAIN fork v21";
 
         /// <summary>
         /// The assembly's version stamp, "1.1.4.100+&lt;first 8 characters of the commit it was built from&gt;", written into the

@@ -74,6 +74,8 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         CoverBeyondRadius,
         /// <summary>Fork v20: a chase by a bot below the wounded share of its health.</summary>
         Wounded,
+        /// <summary>Fork v21: a SeekCover into a doorway another carry bot stands in or is moving to (or the latch of the last seconds').</summary>
+        CoverDoorway,
     }
 
     /// <summary>One SAIN decision and the geometry the rules need; built by DecisionPolicy.</summary>
@@ -105,6 +107,12 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>Metres from the hold anchor (the bot's Defend spot, or a helper's support spot) to that cover point.</summary>
         public float CoverToAnchor;
+
+        /// <summary>
+        /// Fork v21: the cover point lies in a door zone that another carry bot stands in or is moving to (DoorZones.Holder);
+        /// false with "Guard: keep doorways clear" off.
+        /// </summary>
+        public bool CoverDoorHeld;
 
         /// <summary>Whether the Defend Me hold applies to the bot (not a helper that has arrived, not in a group contact).</summary>
         public bool Held;
@@ -218,14 +226,19 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
     /// <summary>
     /// The shared v19 rules for one decision, in this order: the Defend Me hold (DefendHoldRules), then (fork v20) a wounded bot's
-    /// chase, then a chase whose destination lies beyond the fight radius, then a cover move whose cover point lies beyond it. A
-    /// wounded bot's combat chase becomes SeekCover and its squad chase None (IsWounded); that SeekCover is judged as any cover
-    /// move, so cover beyond the radius still becomes None. A chase beyond the radius is replaced by StandAndShoot when the enemy
-    /// is visible and by None otherwise; a cover move beyond the radius becomes None (the plan's B3), so the Guard layer's combat
-    /// post near the player takes the bot.
+    /// chase, then a chase whose destination lies beyond the fight radius, then a cover move whose cover point lies beyond it, then
+    /// (fork v21) a SeekCover into a doorway another carry bot holds. A wounded bot's combat chase becomes SeekCover and its squad
+    /// chase None (IsWounded); that SeekCover is judged as any cover move, so cover beyond the radius or in a held doorway still
+    /// becomes None. A chase beyond the radius is replaced by StandAndShoot when the enemy is visible and by None otherwise; a cover
+    /// move beyond the radius, or into a held doorway, becomes None (the plan's B3 and build 21's F), so the Guard layer's combat
+    /// post near the player takes the bot. ShiftCover's point is picked by SAIN after the decision, so the doorway rule cannot see
+    /// it (build 20's line-of-fire test and the bots passing through each other cover that case).
     /// </summary>
     public static class SquadDecisionRules
     {
+        /// <summary>Fork v21: the overlay and "brain:" line's reason for a cover move refused because a doorway is held.</summary>
+        public const string DOORWAY_REASON = "cover in a doorway another bot holds";
+
         /// <summary>
         /// Fork v20: whether a bot is too hurt to chase, or (addendum I5) to flank: the rule is on, its health share is below the
         /// threshold (exactly at it is not below), and its stance retreats when wounded (every stance but Hyper-aggressive). The
@@ -253,7 +266,10 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <param name="input">The decision and the geometry.</param>
         /// <param name="latch">The bot's cover latch; read and written for cover moves only. Null: no latch.</param>
         /// <param name="settings">Tunables; read on every call.</param>
-        public static SquadDecisionResult Judge(float now, SquadDecisionInput input, CoverVetoLatch latch, SquadDecisionSettings settings)
+        /// <param name="doorLatch">Fork v21: the bot's doorway cover latch, separate from <paramref name="latch"/> so a held doorway
+        /// never reads as cover beyond the radius or the hold; read and written for SeekCover only. Null: the doorway rule is off.</param>
+        public static SquadDecisionResult Judge(float now, SquadDecisionInput input, CoverVetoLatch latch, SquadDecisionSettings settings,
+            CoverVetoLatch doorLatch = null)
         {
             var solo = SoloOut.Keep;
             var squad = SquadOut.Keep;
@@ -319,6 +335,14 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             {
                 solo = SoloOut.ToNone;
                 reason = SquadRuleReason.CoverBeyondRadius;
+            }
+
+            // Fork v21: a SeekCover, SAIN's own or a wounded bot's, into a doorway another carry bot holds.
+            var seeks = (solo == SoloOut.Keep && input.Solo == HfSolo.SeekCover) || solo == SoloOut.ToSeekCover;
+            if (seeks && doorLatch != null && doorLatch.Check(now, input.CoverKnown && input.CoverDoorHeld, settings.CoverLatchSeconds))
+            {
+                solo = SoloOut.ToNone;
+                reason = SquadRuleReason.CoverDoorway;
             }
             return new SquadDecisionResult(solo, squad, reason);
         }

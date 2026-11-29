@@ -3,11 +3,14 @@
 // stairwell), which approaches the bots guard and in what order, and how good a spot is for
 // watching one.
 //
-// Used by GuardPlanner.TryApproachPosts (C2Sain/GuardPlanner.cs), which walks each route with navmesh
-// and physics queries and hands the results here. Unity-free so the logic harness
+// Used by GuardPlanner's indoor steps (C2Sain/GuardPlanner.cs, ApproachSteps and ApproachPostSteps), which walk each route
+// with navmesh and physics queries and hand the results here. Unity-free so the logic harness
 // (.for-claude-to-reference/harnesses/mcs_fork_logic) can check it with scripted samples. Reads and
 // writes no files.
 //
+// Since fork v21 (PLAN-BUILD-21.md B and D) posts on doorways and hallways, and on any approach whose point lies in a door
+// zone, are placed by a second profile (PostProfile): farther back and farther off the axis, with no bonus for the door's own
+// frame, and a second guard stacks behind the first on the same side (Core/DoorStack.cs) instead of facing it from the other.
 // Why it exists: up to fork v8 an approach was the point 6 m along each route. Indoors that point
 // usually lies past the doorway, in the next room or down the hallway, so routes through one door
 // that then turned different ways counted as different approaches. Posts were then searched on the
@@ -107,9 +110,64 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>A post's view of its approach must pass at least this far (m) from the player.</summary>
         public float PlayerClearance = 0.6f;
+
+        /// <summary>Score lost per metre a post stands from PostBestDistance.</summary>
+        public float DistanceCost = 0.25f;
+
+        /// <summary>
+        /// Fork v21: the doorway profile (<see cref="IndoorApproaches.DoorProfile"/>), for doorways, hallways and approaches whose
+        /// point lies in a door zone, so that no bot hugs a doorway (PLAN-BUILD-21.md B). Up to build 20 every approach used the
+        /// values above, where a post could stand 1.5 m from the opening, 0.75 m inside it, and a wall within 1 m (the door frame,
+        /// usually) scored +1 against only 0.25 per metre of distance from the best 3.5 m. The values are the plan's; not measured
+        /// in game. Falsifier: the user's report of bots still blocking doors, or the build 21 doorway falsifiers (ForkInfo).
+        /// </summary>
+        public float DoorPostMinDistance = 2.5f;
+        public float DoorPostBestDistance = 4f;
+        public float DoorDistanceCost = 0.5f;
+        public float DoorStandBack = 1.5f;
+        public float DoorBestOffsetMin = 30f;
+        public float DoorBestOffsetMax = 60f;
+
+        /// <summary>Fork v21: in the doorway profile a wall beside a post scores only when it is farther than this (m) from the opening's frame.</summary>
+        public float DoorFrameClearance = 2f;
+
+        /// <summary>Distances (m) from an approach point at which the planner tries posts: every approach's up to build 20.</summary>
+        public float[] PostRings = { 2f, 3f, 4f, 5f };
+
+        /// <summary>Degrees either side of the way into the player's room at which it tries them.</summary>
+        public float[] PostAngles = { 0f, 20f, -20f, 40f, -40f, 60f, -60f, 75f, -75f };
+
+        /// <summary>Fork v21: the doorway profile's rings (m).</summary>
+        public float[] DoorPostRings = { 2.5f, 3.5f, 4.5f, 5.5f, 6f };
+
+        /// <summary>Fork v21: the doorway profile's angles (degrees).</summary>
+        public float[] DoorPostAngles = { 0f, 20f, -20f, 40f, -40f, 50f, -50f, 60f, -60f, 75f, -75f };
     }
 
-    /// <summary>What GuardPlanner measured at one candidate post, for <see cref="IndoorApproaches.ScorePost"/>.</summary>
+    /// <summary>Fork v21: the numbers one approach's posts are tried and scored with: the open profile or the doorway profile.</summary>
+    public struct PostProfile
+    {
+        /// <summary>Nearest (m) a post may be to the approach.</summary>
+        public float MinDistance;
+        /// <summary>The distance (m) that scores best.</summary>
+        public float BestDistance;
+        /// <summary>Score lost per metre from it.</summary>
+        public float DistanceCost;
+        /// <summary>Metres a post must stand back from the opening, on the player's side of it.</summary>
+        public float StandBack;
+        /// <summary>The degrees off the axis that score best: from.</summary>
+        public float OffsetMin;
+        /// <summary>...to.</summary>
+        public float OffsetMax;
+        /// <summary>A wall beside a post scores only when farther than this (m) from the frame; 0 or less: always.</summary>
+        public float FrameClearance;
+        /// <summary>Distances (m) from the approach point at which posts are tried.</summary>
+        public float[] Rings;
+        /// <summary>Degrees either side of the way into the room at which they are tried.</summary>
+        public float[] Angles;
+    }
+
+    /// <summary>What GuardPlanner measured at one candidate post, for <see cref="IndoorApproaches.ScorePost(PostCandidate, V3, V3, V3, int, IndoorPlanSettings)"/>.</summary>
     public struct PostCandidate
     {
         /// <summary>The spot (on the navmesh).</summary>
@@ -118,10 +176,16 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>C2Nav.ScoreCover toward the approach: -1 (a wall in the face) to 3.5.</summary>
         public float Cover;
 
-        /// <summary>A wall within 1 m to either side (a doorframe or a corner to stand against).</summary>
+        /// <summary>
+        /// A wall within 1 m to either side (a corner to stand against; up to build 20 a doorframe too). In the doorway profile
+        /// only a wall away from the opening's frame counts (<see cref="IndoorApproaches.WallCounts"/>).
+        /// </summary>
         public bool WallBeside;
 
-        /// <summary>Nothing solid between the spot and the approach at crouched eye height.</summary>
+        /// <summary>
+        /// Nothing solid between the spot and the approach: at crouched eye height, or for a stack's back bot along its standing
+        /// line (DoorStack.Line).
+        /// </summary>
         public bool SightClear;
     }
 
@@ -277,22 +341,103 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             return cross > 0.25f ? 1 : cross < -0.25f ? -1 : 0;
         }
 
+        /// <summary>The profile every approach used up to build 20, and still uses for openings and stairs (and everywhere with the doorway rules off).</summary>
+        public static PostProfile OpenProfile(IndoorPlanSettings settings)
+        {
+            return new PostProfile
+            {
+                MinDistance = settings.PostMinDistance,
+                BestDistance = settings.PostBestDistance,
+                DistanceCost = settings.DistanceCost,
+                StandBack = settings.StandBack,
+                OffsetMin = settings.BestOffsetMin,
+                OffsetMax = settings.BestOffsetMax,
+                FrameClearance = 0f,
+                Rings = settings.PostRings,
+                Angles = settings.PostAngles,
+            };
+        }
+
+        /// <summary>Fork v21: the profile for doorways, hallways and approaches whose point lies in a door zone (PLAN-BUILD-21.md B).</summary>
+        public static PostProfile DoorProfile(IndoorPlanSettings settings)
+        {
+            return new PostProfile
+            {
+                MinDistance = settings.DoorPostMinDistance,
+                BestDistance = settings.DoorPostBestDistance,
+                DistanceCost = settings.DoorDistanceCost,
+                StandBack = settings.DoorStandBack,
+                OffsetMin = settings.DoorBestOffsetMin,
+                OffsetMax = settings.DoorBestOffsetMax,
+                FrameClearance = settings.DoorFrameClearance,
+                Rings = settings.DoorPostRings,
+                Angles = settings.DoorPostAngles,
+            };
+        }
+
+        /// <summary>Fork v21: which profile an approach's posts use, with the doorway rules on.</summary>
+        /// <param name="kind">What the approach looks like.</param>
+        /// <param name="inDoorZone">The approach point lies in a door zone.</param>
+        public static PostProfile ProfileFor(ApproachKind kind, bool inDoorZone, IndoorPlanSettings settings)
+        {
+            return inDoorZone || kind == ApproachKind.Doorway || kind == ApproachKind.Hallway ? DoorProfile(settings) : OpenProfile(settings);
+        }
+
+        /// <summary>
+        /// Fork v21: whether a wall found beside a post scores: always when the profile's frame clearance is 0 or less, otherwise
+        /// only when the wall is farther (horizontally) than that from the opening's frame, the segment between its two sides. So a
+        /// corner of the room still scores, and the door's own frame does not.
+        /// </summary>
+        /// <param name="wall">Where the ray beside the post hit.</param>
+        /// <param name="frameA">One side of the frame.</param>
+        /// <param name="frameB">The other.</param>
+        /// <param name="clearance">The profile's FrameClearance (m).</param>
+        public static bool WallCounts(V3 wall, V3 frameA, V3 frameB, float clearance)
+        {
+            if (!(clearance > 0f))
+            {
+                return true;
+            }
+            var abx = frameB.X - frameA.X;
+            var abz = frameB.Z - frameA.Z;
+            var lengthSq = abx * abx + abz * abz;
+            var t = lengthSq > 1e-6f ? Math.Max(0f, Math.Min(1f, ((wall.X - frameA.X) * abx + (wall.Z - frameA.Z) * abz) / lengthSq)) : 0f;
+            var dx = wall.X - (frameA.X + abx * t);
+            var dz = wall.Z - (frameA.Z + abz * t);
+            return dx * dx + dz * dz > clearance * clearance;
+        }
+
+        /// <summary>
+        /// Score of a spot for watching an approach by the rules up to build 20 (the open profile, and a second guard scored by
+        /// side); see the other overload.
+        /// </summary>
+        /// <param name="partnerSide">SideOf the first guard's post on this approach, or 0.</param>
+        public static float ScorePost(PostCandidate c, V3 approach, V3 inward, V3 player, int partnerSide, IndoorPlanSettings settings)
+        {
+            return ScorePost(c, approach, inward, player, partnerSide, OpenProfile(settings), null, settings);
+        }
+
         /// <summary>
         /// Score of a spot for watching an approach; higher is better, negative infinity rejects it.
-        /// Rejected: no clear sight of the approach, closer than PostMinDistance or farther than
-        /// PostMaxDistance from it, less than StandBack m on the player's side of the opening, or a
-        /// sight line that passes within PlayerClearance m of the player. Scored: the cover score, +1
-        /// for a wall beside the spot, up to +0.75 for standing BestOffsetMin-BestOffsetMax degrees off
-        /// the axis, -0.25 per metre from PostBestDistance, and for a second guard on the approach +1.5
-        /// on the side opposite the first guard's (<paramref name="partnerSide"/>, 0 for none) or -1 on
-        /// the same side.
+        /// Rejected: no clear sight of the approach, closer than the profile's MinDistance or (but for a stack's back bot) farther
+        /// than PostMaxDistance from it, less than its StandBack m on the player's side of the opening, or a sight line that passes
+        /// within PlayerClearance m of the player. Scored: the cover score, +1 for a wall beside the spot, up to +0.75 for standing
+        /// OffsetMin-OffsetMax degrees off the axis, and -DistanceCost per metre from BestDistance.
+        /// A second guard: with <paramref name="stackFront"/> (the doorway rules, fork v21) it is refused unless it fits behind the
+        /// front bot on the front bot's side (DoorStack.Fits) and its line clears the crouched front bot (DoorStack.LineClears), and
+        /// it gains STANDING_BONUS when the line clears the front bot standing too; without it, +1.5 on the side opposite the first
+        /// guard's (<paramref name="partnerSide"/>, 0 for none) or -1 on the same side.
         /// </summary>
         /// <param name="c">What was measured at the spot.</param>
         /// <param name="approach">The approach point.</param>
         /// <param name="inward">Horizontal unit direction from the approach into the player's room.</param>
         /// <param name="player">The player's position.</param>
-        /// <param name="partnerSide">SideOf the first guard's post on this approach, or 0.</param>
-        public static float ScorePost(PostCandidate c, V3 approach, V3 inward, V3 player, int partnerSide, IndoorPlanSettings settings)
+        /// <param name="partnerSide">SideOf the first guard's post on this approach, or 0; a stack's side with
+        /// <paramref name="stackFront"/>.</param>
+        /// <param name="profile">The approach's numbers.</param>
+        /// <param name="stackFront">The first guard's post, for a stack's back bot; null for any other post.</param>
+        public static float ScorePost(PostCandidate c, V3 approach, V3 inward, V3 player, int partnerSide, PostProfile profile,
+            V3? stackFront, IndoorPlanSettings settings)
         {
             if (!c.SightClear)
             {
@@ -301,12 +446,12 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             var dx = c.Spot.X - approach.X;
             var dz = c.Spot.Z - approach.Z;
             var distance = (float)Math.Sqrt(dx * dx + dz * dz);
-            if (distance < settings.PostMinDistance || distance > settings.PostMaxDistance)
+            if (distance < profile.MinDistance || (!stackFront.HasValue && distance > settings.PostMaxDistance))
             {
                 return float.NegativeInfinity;
             }
             var depth = dx * inward.X + dz * inward.Z;
-            if (depth < settings.StandBack)
+            if (depth < profile.StandBack)
             {
                 return float.NegativeInfinity;
             }
@@ -314,24 +459,33 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             {
                 return float.NegativeInfinity;
             }
+            if (stackFront.HasValue && (!DoorStack.Fits(c.Spot, stackFront.Value, approach, inward, partnerSide)
+                || !DoorStack.LineClears(c.Spot, stackFront.Value, approach)))
+            {
+                return float.NegativeInfinity;
+            }
 
             var offset = (float)(Math.Acos(Math.Max(-1.0, Math.Min(1.0, depth / distance))) * 180.0 / Math.PI);
             float offsetBonus;
-            if (offset < settings.BestOffsetMin)
+            if (offset < profile.OffsetMin)
             {
-                offsetBonus = 0.75f * offset / Math.Max(1f, settings.BestOffsetMin);
+                offsetBonus = 0.75f * offset / Math.Max(1f, profile.OffsetMin);
             }
-            else if (offset <= settings.BestOffsetMax)
+            else if (offset <= profile.OffsetMax)
             {
                 offsetBonus = 0.75f;
             }
             else
             {
-                offsetBonus = 0.75f * Math.Max(0f, (90f - offset) / Math.Max(1f, 90f - settings.BestOffsetMax));
+                offsetBonus = 0.75f * Math.Max(0f, (90f - offset) / Math.Max(1f, 90f - profile.OffsetMax));
             }
 
-            var score = c.Cover + (c.WallBeside ? 1f : 0f) + offsetBonus - Math.Abs(distance - settings.PostBestDistance) * 0.25f;
-            if (partnerSide != 0)
+            var score = c.Cover + (c.WallBeside ? 1f : 0f) + offsetBonus - Math.Abs(distance - profile.BestDistance) * profile.DistanceCost;
+            if (stackFront.HasValue && DoorStack.ClearsStanding(c.Spot, stackFront.Value, approach))
+            {
+                score += DoorStack.STANDING_BONUS;
+            }
+            if (!stackFront.HasValue && partnerSide != 0)
             {
                 var side = SideOf(c.Spot, approach, inward);
                 score += side == -partnerSide ? 1.5f : side == partnerSide ? -1f : 0f;

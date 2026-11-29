@@ -56,6 +56,8 @@ namespace MiyakoCarryService.Client.Mgrs
             MiyakoCarryService.Client.C2Sain.ForkLog.ClearNames(); // Fork v20: the raid's carry bot names
             MiyakoCarryService.Client.C2Sain.NearMissWatch.Clear(); // Fork v20: the near-miss and friendly-fire log limits
             MiyakoCarryService.Client.C2Sain.FriendlyLineGate.Clear();
+            MiyakoCarryService.Client.C2Sain.DoorZoneSource.Clear(); // Fork v21: the raid's door zones
+            MiyakoCarryService.Client.C2Sain.BotPassThrough.Clear(); // Fork v21: the raid's pass-through pairs
             MiyakoCarryService.Client.C2Sain.FootstepFeed.Clear(); // Fork v8: hearing state
             MiyakoCarryService.Client.C2Sain.HeardWatch.Clear();
             MiyakoCarryService.Client.C2Sain.OffMeshWatch.Clear(); // Fork v10: off-navmesh episodes

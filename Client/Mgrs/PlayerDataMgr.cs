@@ -140,7 +140,8 @@ namespace MiyakoCarryService.Client.Mgrs
 
         /// <summary>
         /// Fork v20: every <paramref name="time"/> seconds, hands the carry bots to C2Sain/DoorWatch, which (with the diagnostic log
-        /// on) logs bots sharing a doorway or standing in one; it catches its own errors.
+        /// on) logs bots sharing a doorway or standing in one, and since fork v21 to C2Sain/DoorwayClear (a bot's stand in a
+        /// doorway) and C2Sain/BotPassThrough (the bots passing through each other). Each catches its own errors.
         /// </summary>
         private IEnumerator RecordDoorways(float time)
         {
@@ -150,7 +151,10 @@ namespace MiyakoCarryService.Client.Mgrs
                 yield return waitTime;
                 if (Gameloop.IsVaildGameWorld)
                 {
-                    C2Sain.DoorWatch.Tick(GetMcsBotPlayerDatas());
+                    var datas = GetMcsBotPlayerDatas();
+                    C2Sain.BotPassThrough.Tick(datas);
+                    C2Sain.DoorwayClear.Tick(datas);
+                    C2Sain.DoorWatch.Tick(datas);
                 }
             }
         }

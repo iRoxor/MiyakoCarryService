@@ -133,7 +133,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="posts">The Defend plan's posts by bot id.</param>
         /// <param name="planSerial">Changes when the Defend plan is made again.</param>
         /// <param name="indoors">True inside the game's indoor zones.</param>
-        public GuardPost SupportPost(BotOwner helper, Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors)
+        /// <param name="doors">Fork v21: the door zones around the player, or null (build 20's rules).</param>
+        public GuardPost SupportPost(BotOwner helper, Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors,
+            IReadOnlyList<Core.PlanDoor> doors)
         {
             var callerId = Help.CallerOf(helper.ProfileId);
             var caller = Find(members, callerId);
@@ -158,7 +160,7 @@ namespace MiyakoCarryService.Client.C2Sain
             using (ForkCost.Begin(CostKind.Defend))
             {
                 spot = GuardPlanner.PlanSupport(player.Position, player.LookDirection, callerPost, caller.Position, helper.Position, members.Count,
-                    indoors, others, SUPPORT_MIN, SUPPORT_MAX);
+                    indoors, others, SUPPORT_MIN, SUPPORT_MAX, doors);
             }
             _support[helper.ProfileId] = new Support { PlanSerial = planSerial, Caller = callerId, Post = spot };
             if (spot == null && ForkConfig.DebugLog?.Value == true)
@@ -179,7 +181,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="planSerial">Changes when the Defend plan is made again.</param>
         /// <param name="indoors">True inside the game's indoor zones.</param>
         /// <param name="now">Game time in seconds.</param>
-        public void Tick(Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors, float now)
+        /// <param name="doors">Fork v21: the door zones around the player for a support spot, or null (build 20's rules).</param>
+        public void Tick(Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors, float now,
+            IReadOnlyList<Core.PlanDoor> doors)
         {
             if (now < _next)
             {
@@ -211,7 +215,7 @@ namespace MiyakoCarryService.Client.C2Sain
             {
                 Announce(e, members);
             }
-            UpdateHelpers(player, members, posts, planSerial, indoors);
+            UpdateHelpers(player, members, posts, planSerial, indoors, doors);
         }
 
         /// <summary>Forgets the help state: Defend Me is over.</summary>
@@ -295,7 +299,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// the helper's SAIN as a squadmate sighting (with "Combat: fight as one" on), as soon as someone has seen or heard it in the
         /// last SightWindow s, and its support spot (which arrival is measured against).
         /// </summary>
-        private void UpdateHelpers(Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors)
+        private void UpdateHelpers(Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors,
+            IReadOnlyList<Core.PlanDoor> doors)
         {
             foreach (var member in members)
             {
@@ -321,7 +326,7 @@ namespace MiyakoCarryService.Client.C2Sain
                         _handedOver[id] = target;
                     }
                 }
-                var support = SupportPost(member, player, members, posts, planSerial, indoors);
+                var support = SupportPost(member, player, members, posts, planSerial, indoors, doors);
                 if (support != null)
                 {
                     Help.NoteHelper(id, Vector3.Distance(member.Position, support.Spot), _settings.HoldRadius);

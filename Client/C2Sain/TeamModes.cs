@@ -42,9 +42,11 @@
 // 0.2 s, outside SAIN's own code because they hand SAIN sightings; SquadDefend only while the squad has a Defend zone. While the
 // squad fights, with a target and no contact report of the player's newer than 20 s, the guard plan faces the target (GetGuardPost).
 // In a Defend Me group contact the Defend plan faces the group's middle; a helper's post is its support spot (GetDefendPost).
+// Since fork v21 each squad also has its door zones (C2Sain/DoorZoneSource.cs, SquadDoors), which every guard, Defend, shift and
+// support plan gets while "Guard: keep doorways clear" is on, and which follow spots and the doorway rules read (DoorsOf).
 // Reads and writes no files; with "Debug: diagnostic log" on it writes mode
 // changes, every guard and Defend plan (each bot's post, its cover and the bot's
-// path to it, from GuardPlanner.DescribePost, then one line with the plan's timing: the
+// path to it, from GuardPlanner.DescribePost, since fork v21 a "door zones:" line, then one line with the plan's timing: the
 // indoor planner's own line, or "plan timing:") and every Defend shift to the BepInEx log.
 
 using System.Collections.Generic;
@@ -141,6 +143,9 @@ namespace MiyakoCarryService.Client.C2Sain
             /// <summary>Fork v19: Defend Me in a fight (C2Sain/SquadDefend.cs).</summary>
             public readonly SquadDefend Defend = new();
 
+            /// <summary>Fork v21: the squad's door zones (C2Sain/DoorZoneSource.cs).</summary>
+            public readonly SquadDoors Doors = new();
+
             /// <summary>Fork v19: when Pump next ticks Combat and Defend.</summary>
             public float NextSquadTick;
 
@@ -176,6 +181,9 @@ namespace MiyakoCarryService.Client.C2Sain
 
         private static readonly Dictionary<string, Entry> _entries = new();
         private static readonly List<BotOwner> _members = new();
+
+        /// <summary>Fork v21: the bots handed to the door zone collection; apart from _members, since DoorsOf can run inside a loop over it.</summary>
+        private static readonly List<BotOwner> _doorMembers = new();
         private static readonly List<V3> _botPoints = new();
         private static readonly List<V3> _postPoints = new();
         private static readonly List<GuardPost> _otherPosts = new();
@@ -495,6 +503,51 @@ namespace MiyakoCarryService.Client.C2Sain
             return player != null && _entries.TryGetValue(player.ProfileId, out var entry) && entry.Hostile.IsHostile(enemyProfileId);
         }
 
+        /// <summary>
+        /// Fork v21: the door zones around the squad's player (made again at most once a second), or null while "Guard: keep doorways
+        /// clear" is off, the squad is unknown or reading the doors failed (the callers then keep build 20's rules). Does not tick
+        /// the squad.
+        /// </summary>
+        /// <param name="lead">The player's MCS lead object.</param>
+        public static IReadOnlyList<PlanDoor> DoorsOf(McsAILeadPlayer lead)
+        {
+            var player = lead?.McsLeadPlayer;
+            return player != null && _entries.TryGetValue(player.ProfileId, out var entry) ? DoorsOf(entry, player) : null;
+        }
+
+        /// <summary><see cref="DoorsOf(McsAILeadPlayer)"/> for a squad entry.</summary>
+        private static IReadOnlyList<PlanDoor> DoorsOf(Entry entry, Player player)
+        {
+            if (!DoorwayClear.On)
+            {
+                return null;
+            }
+            try
+            {
+                FillDoorMembers(player);
+                return entry.Doors.Around(player.Position, _doorMembers, Time.time);
+            }
+            catch (System.Exception e)
+            {
+                DoorwayClear.Fault("the door zones (DoorZones)", e);
+                return null;
+            }
+        }
+
+        /// <summary>Fills _doorMembers with the squad's living carry bots.</summary>
+        private static void FillDoorMembers(Player player)
+        {
+            _doorMembers.Clear();
+            foreach (var member in McsMgr.GetAllAliveMcsSquadMembersByMcsLeadId(player.ProfileId))
+            {
+                var owner = member?.AIData?.BotOwner;
+                if (owner != null)
+                {
+                    _doorMembers.Add(owner);
+                }
+            }
+        }
+
         /// <summary>True while the squad has a Defend Me zone, in combat or not.</summary>
         public static bool IsDefending(McsAILeadPlayer lead)
         {
@@ -575,7 +628,7 @@ namespace MiyakoCarryService.Client.C2Sain
             var fork = bot.GetMcsBotPlayerData()?.Fork;
             if (!entry.Defend.Help.GroupActive && entry.Defend.Help.CallerOf(bot.ProfileId) != null)
             {
-                var support = entry.Defend.SupportPost(bot, player, _members, plan.Posts, plan.Serial, IsIndoors(player));
+                var support = entry.Defend.SupportPost(bot, player, _members, plan.Posts, plan.Serial, IsIndoors(player), DoorsOf(entry, player));
                 if (support != null)
                 {
                     _members.Clear();
@@ -602,9 +655,10 @@ namespace MiyakoCarryService.Client.C2Sain
                     }
                 }
                 GuardPost shifted;
+                var doors = DoorsOf(entry, player);
                 using (ForkCost.Begin(CostKind.Defend))
                 {
-                    shifted = GuardPlanner.ShiftDefend(player.Position, player.LookDirection, post, bot.Position, _members.Count, threat, IsIndoors(player), _otherPosts);
+                    shifted = GuardPlanner.ShiftDefend(player.Position, player.LookDirection, post, bot.Position, _members.Count, threat, IsIndoors(player), _otherPosts, doors);
                 }
                 _otherPosts.Clear();
                 if (shifted != null)
@@ -638,7 +692,8 @@ namespace MiyakoCarryService.Client.C2Sain
                 return plan;
             }
             var threat = DefendThreat(entry);
-            plan = entry.DefendPlan = MakeDefendPlan(player, threat, reportId, !group && threat.HasValue && entry.ReportHeard, group ? ", facing the group" : null);
+            plan = entry.DefendPlan = MakeDefendPlan(player, threat, reportId, !group && threat.HasValue && entry.ReportHeard, group ? ", facing the group" : null,
+                DoorsOf(entry, player));
             plan.GroupVersion = entry.Defend.Help.GroupVersion;
             plan.Serial = ++entry.DefendPlanSerial;
             foreach (var member in _members)
@@ -671,7 +726,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// plan's format with the header "defend plan for".
         /// </summary>
         /// <param name="facing">The "facing ..." phrase for the log header, or null for the usual one.</param>
-        private static GuardPlanState MakeDefendPlan(Player player, Vector3? threat, int reportId, bool heard, string facing)
+        /// <param name="doors">Fork v21: the door zones around the player, or null (build 20's rules).</param>
+        private static GuardPlanState MakeDefendPlan(Player player, Vector3? threat, int reportId, bool heard, string facing, IReadOnlyList<PlanDoor> doors)
         {
             var state = new GuardPlanState { Anchor = player.Position, ReportId = reportId, BotCount = _members.Count, Facing = facing };
             var indoors = IsIndoors(player);
@@ -679,13 +735,13 @@ namespace MiyakoCarryService.Client.C2Sain
             List<GuardPost> posts;
             using (ForkCost.Begin(CostKind.Defend))
             {
-                posts = GuardPlanner.PlanDefend(player.Position, player.LookDirection, _members.Count, threat, indoors);
+                posts = GuardPlanner.PlanDefend(player.Position, player.LookDirection, _members.Count, threat, indoors, doors);
             }
             clock.Stop();
             AssignPosts(posts, state);
             // Fork v12: a Defend Me plan is still made in one frame; its timing line says how long that frame held.
             LogPlan("defend plan", player, indoors, posts, threat, heard, state, null,
-                SliceReport.Format(SliceStats.OneFrame(clock.Elapsed.TotalMilliseconds, PlanPhase.Spots)));
+                SliceReport.Format(SliceStats.OneFrame(clock.Elapsed.TotalMilliseconds, PlanPhase.Spots)), doors);
             return state;
         }
 
@@ -747,7 +803,7 @@ namespace MiyakoCarryService.Client.C2Sain
             var request = entry.Schedule.Request(wanted, new V3(at.x, at.y, at.z), Time.time, _scheduleSettings);
             if (request == PlanRequest.StartJob || request == PlanRequest.RestartJob)
             {
-                entry.Job = BeginJob(player, threat, wanted, heard);
+                entry.Job = BeginJob(entry, player, threat, wanted, heard);
             }
             if (!entry.Schedule.HasJob)
             {
@@ -757,12 +813,30 @@ namespace MiyakoCarryService.Client.C2Sain
             return entry.Plan != null && entry.Plan.Posts.TryGetValue(bot.ProfileId, out var post) ? post : null;
         }
 
-        /// <summary>Fork v12: starts a guard plan job for the player as they stand now. Plans nothing itself; Pump runs it.</summary>
-        private static GuardPlanJob BeginJob(Player player, Vector3? threat, PlanKey key, bool heard)
+        /// <summary>
+        /// Fork v12: starts a guard plan job for the player as they stand now. Plans nothing itself; Pump runs it. Since fork v21,
+        /// with "Guard: keep doorways clear" on, the job gets the door zones near the player and the bots and the squad's last
+        /// traced doorways; a fault reading them leaves the job on build 20's rules.
+        /// </summary>
+        private static GuardPlanJob BeginJob(Entry entry, Player player, Vector3? threat, PlanKey key, bool heard)
         {
             var minRange = ForkConfig.GuardPostMin?.Value ?? 3f;
             var maxRange = Mathf.Max(minRange + 1f, ForkConfig.GuardPostMax?.Value ?? 12f);
-            return GuardPlanner.BeginPlan(player.Position, player.LookDirection, key, threat, IsIndoors(player), minRange, maxRange, heard, Time.time);
+            DoorSet doors = null;
+            if (DoorwayClear.On)
+            {
+                try
+                {
+                    FillDoorMembers(player);
+                    doors = entry.Doors.ForJob(player.Position, _doorMembers);
+                }
+                catch (System.Exception e)
+                {
+                    DoorwayClear.Fault("the door zones (DoorZones)", e);
+                }
+            }
+            return GuardPlanner.BeginPlan(player.Position, player.LookDirection, key, threat, IsIndoors(player), minRange, maxRange, heard, Time.time,
+                null, doors);
         }
 
         /// <summary>
@@ -866,7 +940,7 @@ namespace MiyakoCarryService.Client.C2Sain
             if (_members.Count > 0 && entry.Machine.HasZone && entry.Machine.ZoneIsDefend)
             {
                 var plan = RefreshDefendPlan(entry, player);
-                entry.Defend.Tick(player, _members, plan.Posts, plan.Serial, IsIndoors(player), now);
+                entry.Defend.Tick(player, _members, plan.Posts, plan.Serial, IsIndoors(player), now, DoorsOf(entry, player));
             }
             else
             {
@@ -903,8 +977,10 @@ namespace MiyakoCarryService.Client.C2Sain
             AssignPosts(job.Posts, state);
             entry.Plan = state;
             entry.Schedule.Delivered();
+            entry.Doors.SetTraced(job.TracedDoors);
             var timing = SliceReport.Format(job.Stats) + System.FormattableString.Invariant($", ready {now - job.StartedAt:0.00} s after it began");
-            LogPlan("guard plan", player, job.Indoors, job.Posts, job.Threat, job.Heard, state, job.IndoorReport, timing);
+            LogPlan("guard plan", player, job.Indoors, job.Posts, job.Threat, job.Heard, state, job.IndoorReport, timing,
+                job.DoorSet != null ? job.Doors : null);
             _members.Clear();
         }
 
@@ -957,11 +1033,14 @@ namespace MiyakoCarryService.Client.C2Sain
         /// Since fork v12 the last line also says how long the plan took: the indoor line ends with
         /// "; 22 ms in 8 frame(s), worst frame 3.4 ms (scan 2.1, routes 17.4, posts 2.5), ready 0.15 s after
         /// it began" (it ended with "; 22 ms" before), and any other plan gets a "plan timing: ..." line
-        /// in the same words (a Defend Me plan, made in one frame, has no "ready").
+        /// in the same words (a Defend Me plan, made in one frame, has no "ready"). Since fork v21 a plan made with door zones writes
+        /// "door zones: N (D doors, T traced)" after its post lines.
         /// </summary>
         /// <param name="indoorReport">The indoor planner's line without its timing, or null.</param>
         /// <param name="timing">SliceReport.Format of the plan's cost, with the time to ready for a sliced plan.</param>
-        private static void LogPlan(string what, Player player, bool indoors, List<GuardPost> posts, Vector3? threat, bool heard, GuardPlanState state, string indoorReport, string timing)
+        /// <param name="doors">Fork v21: the plan's door zones, or null when it was made without them.</param>
+        private static void LogPlan(string what, Player player, bool indoors, List<GuardPost> posts, Vector3? threat, bool heard, GuardPlanState state, string indoorReport, string timing,
+            IReadOnlyList<PlanDoor> doors)
         {
             if (ForkConfig.DebugLog?.Value != true)
             {
@@ -978,6 +1057,10 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             // Fork v9: after the post lines, so log readers that end a plan's block at its first
             // line without two leading spaces still read every post.
+            if (doors != null)
+            {
+                McsLogger.LogInfo($"[{ForkLog.Tag}] {DoorZones.CountText(doors)}");
+            }
             if (indoorReport != null)
             {
                 McsLogger.LogInfo($"[{ForkLog.Tag}] {indoorReport}; {timing}");

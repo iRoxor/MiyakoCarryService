@@ -22,6 +22,10 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
             {
                 var time = Time.time;
                 McsBotPlayerData?.Fork.Follow.OnDecision(); // Fork v15: no follow walk runs until the follow branch below starts one
+                if (McsBotPlayerData != null)
+                {
+                    McsBotPlayerData.Fork.LeavingDoorway = false; // Fork v21: until TryLeaveDoorway starts such a walk again
+                }
                 if (McsBotPlayerData != null && (McsBotPlayerData.MoveResetRequested || McsBotPlayerData.HasIntent(Intents.ShouldTeleport)))
                 {
                     McsBotPlayerData.MoveResetRequested = false;
@@ -901,6 +905,12 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                     }
                 }
 
+                // Fork v21: a bot that stood in a doorway, or is about to stop in a door zone, walks on to a follow spot outside them.
+                if (TryLeaveDoorway(mcsLeadPlayerPos, wantsWalk, time, out var leave))
+                {
+                    return leave;
+                }
+
                 if (wantsWalk)
                 {
                     if (_currentMoveTarget.HasValue)
@@ -939,6 +949,52 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 McsLogger.LogError(e);
                 return new Action(typeof(HoldPositionLogic), "Mcs:Exception");
             }
+        }
+
+        /// <summary>
+        /// Fork v21 (PLAN-BUILD-21.md E2 and E3, "Guard: keep doorways clear" on): in the follow branch, a bot that has stood still
+        /// in a doorway for 2 s (Core/DoorClear.cs), or that would now stop in a door zone (it is close enough to you), walks on to a
+        /// follow spot outside the zones. Not for a bot on a command of its own or keeping formation. The "would stop" test runs at
+        /// most twice a second. Writes _currentMoveTarget, _lastTargetPos, the bot's walk target and fork state, and the
+        /// "doorway: ... moved out of a doorway (follow spot)" line.
+        /// </summary>
+        /// <param name="leadPos">The player's position.</param>
+        /// <param name="wantsWalk">The follow rules want the bot walking toward you.</param>
+        /// <param name="time">Time.time.</param>
+        /// <param name="action">The walk, when one starts.</param>
+        /// <returns>True when the walk out of the doorway starts.</returns>
+        private bool TryLeaveDoorway(Vector3 leadPos, bool wantsWalk, float time, out Action action)
+        {
+            action = null;
+            var data = McsBotPlayerData;
+            var fork = data.Fork;
+            if (!C2Sain.DoorwayClear.On || data.HasAnyIntent(C2Sain.C2Gate.C2TaskIntents) || data.HasIntent(Intents.ShouldKeepFormation))
+            {
+                return false;
+            }
+            if (!fork.DoorStand.Take())
+            {
+                if (wantsWalk || time < fork.NextDoorwayCheck)
+                {
+                    return false;
+                }
+                fork.NextDoorwayCheck = time + 0.5f;
+                if (!C2Sain.DoorwayClear.InZone(data))
+                {
+                    return false;
+                }
+            }
+            if (!C2Sain.C2Nav.TryPickFollowSpot(leadPos, BotOwner.Position, out var spot, out _, C2Sain.TeamModes.DoorsOf(data.McsAILeadPlayer)))
+            {
+                return false;
+            }
+            _currentMoveTarget = spot;
+            _lastTargetPos = leadPos;
+            fork.LeavingDoorway = true;
+            ApplyMovePoint();
+            C2Sain.DoorwayClear.LogMovedOut(data, C2Sain.Core.DoorMove.FollowSpot);
+            action = new Action(typeof(GoToPointLogic), "Mcs:LeaveDoorway");
+            return true;
         }
 
         public override bool IsActive()

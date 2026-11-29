@@ -45,7 +45,9 @@
 //      stance's fight radius from the player is vetoed; a SeekCover (a wounded bot's too) to a cover point
 //      beyond it becomes None. ShiftCover's cover point cannot be read when the decision is made (SAIN
 //      picks it inside the action), so only the hold judges it, by where the bot stands. A wounded bot's
-//      chase never starts the leash's timer (rule 7).
+//      chase never starts the leash's timer (rule 7). Last, since fork v21 and with "Guard: keep
+//      doorways clear" on, a SeekCover whose cover point lies in a door zone another carry bot stands in
+//      or is moving to becomes None, latched for a few seconds as the radius veto is.
 // A vetoed solo chase becomes StandAndShoot when the enemy is visible, otherwise
 // None, so SAIN's layers stand down and the Guard layer walks the bot back.
 
@@ -215,7 +217,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
                 var health = new HealthInput { Share = healthShare, WoundedBelow = woundedBelow, Stance = stance };
                 var sinceKnown = enemy != null ? enemy.TimeSinceLastKnownUpdated : float.PositiveInfinity;
-                ApplySquadRules(bot, botOwner, fork, now, lead, radius, held, anchor, lastKnown, visible, sinceKnown, health, ref solo, ref squad, ref reason);
+                ApplySquadRules(bot, botOwner, data, fork, now, lead, radius, held, anchor, lastKnown, visible, sinceKnown, health, ref solo, ref squad, ref reason);
             }
 
             fork.FinalDecision = $"{solo}/{squad}/{self}";
@@ -368,13 +370,15 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// Fork v19: applies the Defend Me hold, the fight radius and (fork v20) the wounded rule to one decision
-        /// (Core/SquadRadius.cs SquadDecisionRules). Reads SAIN's cover point for a SeekCover, and for a wounded bot's chase that
-        /// would become one (the point it is moving to, else the one in use); other cover points are unknown when the decision is
-        /// made. Side effects: edits the decisions and the overlay reason, and writes the bot's cover latch.
+        /// Fork v19: applies the Defend Me hold, the fight radius, (fork v20) the wounded rule and (fork v21) the held doorway to one
+        /// decision (Core/SquadRadius.cs SquadDecisionRules). Reads SAIN's cover point for a SeekCover, and for a wounded bot's chase
+        /// that would become one (the point it is moving to, else the one in use); other cover points are unknown when the decision is
+        /// made. Side effects: edits the decisions and the overlay reason, writes the bot's cover latches and, for a refused doorway,
+        /// the "cover: ... refused cover in a doorway ..." line.
         /// </summary>
         /// <param name="bot">SAIN's component for the bot.</param>
         /// <param name="botOwner">The carry bot.</param>
+        /// <param name="data">Its MCS data.</param>
         /// <param name="fork">Its fork state.</param>
         /// <param name="now">Game time in seconds.</param>
         /// <param name="lead">The player, or null.</param>
@@ -388,9 +392,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="solo">SAIN's combat decision, edited in place.</param>
         /// <param name="squad">SAIN's squad decision, edited in place.</param>
         /// <param name="reason">The overlay text, replaced when a rule changes a decision.</param>
-        private static void ApplySquadRules(BotComponent bot, BotOwner botOwner, BotForkState fork, float now, Player lead, float radius, bool held,
-            Vector3 anchor, Vector3? lastKnown, bool visible, float sinceKnown, HealthInput health, ref ECombatDecision solo,
-            ref ESquadDecision squad, ref string reason)
+        private static void ApplySquadRules(BotComponent bot, BotOwner botOwner, McsBotPlayerData data, BotForkState fork, float now, Player lead,
+            float radius, bool held, Vector3 anchor, Vector3? lastKnown, bool visible, float sinceKnown, HealthInput health,
+            ref ECombatDecision solo, ref ESquadDecision squad, ref string reason)
         {
             Vector3? cover = null;
             var woundedChase = SquadDecisionRules.IsWounded(health.Share, health.WoundedBelow, health.Stance) && RadiusRules.IsSoloChase(SoloKind(solo));
@@ -399,6 +403,12 @@ namespace MiyakoCarryService.Client.C2Sain
                 var coverClass = bot.Cover;
                 var point = coverClass?.CoverPoint_MovingTo ?? coverClass?.CoverInUse;
                 cover = point?.Position;
+            }
+            // Fork v21: a cover point in a doorway another carry bot holds (off with "Guard: keep doorways clear" off).
+            var holder = cover.HasValue ? DoorwayClear.HolderOf(data, cover.Value) : null;
+            if (holder != null)
+            {
+                fork.DoorHolder = holder;
             }
             var input = new SquadDecisionInput
             {
@@ -418,8 +428,9 @@ namespace MiyakoCarryService.Client.C2Sain
                 HealthShare = health.Share,
                 WoundedBelow = health.WoundedBelow,
                 Stance = health.Stance,
+                CoverDoorHeld = holder != null,
             };
-            var verdict = SquadDecisionRules.Judge(now, input, fork.CoverLatch, _squadSettings);
+            var verdict = SquadDecisionRules.Judge(now, input, fork.CoverLatch, _squadSettings, DoorwayClear.On ? fork.DoorCoverLatch : null);
             switch (verdict.Solo)
             {
                 case SoloOut.ToNone:
@@ -445,8 +456,13 @@ namespace MiyakoCarryService.Client.C2Sain
                 SquadRuleReason.ChaseBeyondRadius => $"beyond the fight radius ({radius:0} m)",
                 SquadRuleReason.CoverBeyondRadius => "cover beyond the fight radius",
                 SquadRuleReason.Wounded => SquadDecisionRules.WoundedText(health.Share),
+                SquadRuleReason.CoverDoorway => SquadDecisionRules.DOORWAY_REASON,
                 _ => reason,
             };
+            if (verdict.Reason == SquadRuleReason.CoverDoorway)
+            {
+                DoorwayClear.LogRefused(botOwner, fork, fork.DoorHolder, now);
+            }
         }
 
         /// <summary>SAIN's combat decisions by number, mapped by name to Core's mirror (HfSolo); built once.</summary>

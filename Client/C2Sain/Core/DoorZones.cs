@@ -1,12 +1,22 @@
-// DoorZones.cs -- fork v20, measurement only: the area of a doorway, and the runs of carry bots sharing one or standing in it.
+// DoorZones.cs -- the area of a doorway: the zones carry bots are kept out of (fork v21) and, since fork v20, the runs of carry
+// bots sharing a doorway or standing in one (the measurement).
 //
-// Callers: C2Sain/DoorWatch.cs, twice a second while the diagnostic log is on, builds one DoorZone per door near a carry bot (from the
-// game's door links) and hands DoorwayRuns every living carry bot's position; it writes a "doorway:" line for each run that ends
-// (DoorwayRun.Text) and flushes the open runs at raid end. Nothing here changes how a bot behaves. Unity-free so the logic harness
-// (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
+// Measurement (fork v20): C2Sain/DoorWatch.cs, twice a second while the diagnostic log is on, builds one DoorZone per door near a
+// carry bot (from the game's door links, through C2Sain/DoorZoneSource.cs since fork v21) and hands DoorwayRuns every living carry
+// bot's position; it writes a "doorway:" line for each run that ends (DoorwayRun.Text) and flushes the open runs at raid end. The
+// measurement changes nothing about how a bot behaves.
 //
-// Why (PLAN-BUILD-20.md H): the baseline for build 21 (PLAN-BUILD-21.md, doorway placement), which is judged against these runs.
-// Archways with no door object are not covered. Read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and
+// Rules (fork v21, "Guard: keep doorways clear"): Gather makes a plan's list of zones from the door links near the player and the
+// carry bots and the indoor tracer's doorway points (TryTraced). Allows decides whether a post may stand at a spot (the long-angle
+// exception included) and AllowsFollowSpot whether a follow spot may: C2Sain/GuardPlanner.cs, C2Sain/C2Nav.cs and, through
+// C2Sain/DoorwayClear.cs, McsGuardLayer and McsBrainLayer. Holder is the in-fight cover rule's test (C2Sain/DoorwayClear.cs,
+// called by DecisionPolicy). The two-bot stack on a doorway is Core/DoorStack.cs, the stand-in-a-doorway rules Core/DoorClear.cs.
+//
+// Unity-free so the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
+//
+// Why: PLAN-BUILD-20.md H (the measurement, build 21's baseline) and PLAN-BUILD-21.md (the user's report of 2026-11-28: carry bots
+// clog doorways, guard both sides of one and block each other). Archways with no door object are covered only where the indoor
+// tracer finds them. The measurement's lines are read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and
 // mcs_fork_log_summary.py.
 
 using System.Collections.Generic;
@@ -75,6 +85,18 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         public const float MIN_WIDTH = 0.3f;
 
         /// <summary>
+        /// Fork v21: a spot may stand in a zone as its long angle only with this much clear view (m) out through the opening, at
+        /// crouched eye height (PLAN-BUILD-21.md C; the plan's value, not measured in game).
+        /// </summary>
+        public const float LONG_ANGLE_METRES = 12f;
+
+        /// <summary>
+        /// Fork v21: a player nearer than this (m) to the opening's plane is not on either side of it; the zone's own "into"
+        /// direction (the swing side of a door, the room side of a traced point) then names the player's room.
+        /// </summary>
+        private const float ON_PLANE = 0.01f;
+
+        /// <summary>
         /// The zone of an opening from its two side points (its frame) and a direction into the room. The axis is the horizontal
         /// perpendicular of the frame, turned toward <paramref name="into"/> when that says anything. False for a frame
         /// narrower than MIN_WIDTH.
@@ -126,6 +148,379 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             }
             return along <= FUNNEL_DEPTH && across <= zone.HalfWidth + FUNNEL_MARGIN ? DoorPart.Funnel : DoorPart.Outside;
         }
+
+        /// <summary>
+        /// Fork v21: the zone of one of the indoor tracer's doorway points: the opening <paramref name="width"/> m wide across the
+        /// way into the player's room, with its axis that way. False for a width below MIN_WIDTH or no direction.
+        /// </summary>
+        /// <param name="point">The narrow point (at floor height).</param>
+        /// <param name="inward">Horizontal direction from it into the player's room.</param>
+        /// <param name="width">The opening's width (m).</param>
+        /// <param name="zone">The zone.</param>
+        public static bool TryTraced(V3 point, V3 inward, float width, out DoorZone zone)
+        {
+            zone = default;
+            var length = (float)System.Math.Sqrt(inward.X * inward.X + inward.Z * inward.Z);
+            if (!(length > 0.001f) || !(width >= MIN_WIDTH))
+            {
+                return false;
+            }
+            var half = width / 2f;
+            var acrossX = -inward.Z / length * half;
+            var acrossZ = inward.X / length * half;
+            return TryMake(new V3(point.X - acrossX, point.Y, point.Z - acrossZ), new V3(point.X + acrossX, point.Y, point.Z + acrossZ),
+                inward, out zone);
+        }
+
+        /// <summary>Fork v21: the two sides of a zone's frame: the opening's ends, at its floor height.</summary>
+        public static void FrameSides(DoorZone zone, out V3 a, out V3 b)
+        {
+            var x = -zone.AxisZ * zone.HalfWidth;
+            var z = zone.AxisX * zone.HalfWidth;
+            a = new V3(zone.Centre.X - x, zone.Centre.Y, zone.Centre.Z - z);
+            b = new V3(zone.Centre.X + x, zone.Centre.Y, zone.Centre.Z + z);
+        }
+
+        /// <summary>
+        /// Fork v21: which direction along a zone's axis is the player's room, the side the player stands on: +1 the axis, -1 against
+        /// it. A player on the opening's plane (within ON_PLANE) counts as on the axis side.
+        /// </summary>
+        /// <param name="zone">The zone.</param>
+        /// <param name="player">The player's position.</param>
+        public static float RoomSign(DoorZone zone, V3 player)
+        {
+            return Along(zone, player) < -ON_PLANE ? -1f : 1f;
+        }
+
+        /// <summary>
+        /// Fork v21: a plan's list of zones: the door zones (<paramref name="links"/>) and the tracer's doorway zones
+        /// (<paramref name="traced"/>) whose centres lie within Range of the player, nearest first, zones whose centres are within
+        /// MergeMetres of each other counted as one (a door zone wins over a traced one), at most MaxZones of them.
+        /// </summary>
+        /// <param name="links">Zones from the game's door links; may be null.</param>
+        /// <param name="traced">Zones from the indoor tracer; may be null.</param>
+        /// <param name="player">The player's position.</param>
+        /// <param name="settings">Tunables.</param>
+        /// <param name="into">Cleared, then filled.</param>
+        public static void Gather(IReadOnlyList<DoorZone> links, IReadOnlyList<DoorZone> traced, V3 player, DoorPlanSettings settings,
+            List<PlanDoor> into)
+        {
+            into.Clear();
+            AddMerged(links, false, player, settings, into);
+            AddMerged(traced, true, player, settings, into);
+            SortByDistance(into, player);
+            if (into.Count > settings.MaxZones)
+            {
+                into.RemoveRange(settings.MaxZones, into.Count - settings.MaxZones);
+            }
+        }
+
+        /// <summary>
+        /// Fork v21: the zone a point lies in (threshold or funnel) whose centre is nearest to it, or -1 when it lies in none.
+        /// </summary>
+        /// <param name="doors">The plan's zones; null for none.</param>
+        /// <param name="point">The point.</param>
+        public static int IndexAt(IReadOnlyList<PlanDoor> doors, V3 point)
+        {
+            var best = -1;
+            var bestDistance = float.PositiveInfinity;
+            for (var i = 0; doors != null && i < doors.Count; i++)
+            {
+                if (Contains(doors[i].Zone, point) == DoorPart.Outside)
+                {
+                    continue;
+                }
+                var distance = V3.Distance(doors[i].Zone.Centre, point);
+                if (distance < bestDistance)
+                {
+                    best = i;
+                    bestDistance = distance;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>Fork v21: the plan line's "door zones: N (D doors, T traced)" text.</summary>
+        public static string CountText(IReadOnlyList<PlanDoor> doors)
+        {
+            var count = doors?.Count ?? 0;
+            var traced = 0;
+            for (var i = 0; i < count; i++)
+            {
+                traced += doors[i].Traced ? 1 : 0;
+            }
+            return "door zones: " + count.ToString(CultureInfo.InvariantCulture) + " ("
+                + (count - traced).ToString(CultureInfo.InvariantCulture) + " doors, " + traced.ToString(CultureInfo.InvariantCulture) + " traced)";
+        }
+
+        /// <summary>
+        /// Fork v21: whether a post may stand at a spot, watching along (<paramref name="watchX"/>, <paramref name="watchZ"/>).
+        /// Clear: it lies in no zone. LongAngle: every zone it lies in lets it be that zone's long angle: it stands in the threshold,
+        /// or in the funnel on the side away from the player's room; its watch points out through the opening, within LongAngleDegrees
+        /// of the axis away from the player's room; no other post or follow spot (<paramref name="others"/>) is in the zone, and no
+        /// approach guard watches it (<paramref name="guarded"/>); and its view along the watch is clear for LongAngleMetres.
+        /// Refused otherwise.
+        /// </summary>
+        /// <param name="doors">The plan's zones; null (the rules are off) allows every spot.</param>
+        /// <param name="player">The player's position.</param>
+        /// <param name="spot">The spot.</param>
+        /// <param name="watchX">The X part of the post's horizontal watch direction.</param>
+        /// <param name="watchZ">The Z part.</param>
+        /// <param name="others">The squad's other posts and follow spots; null for none.</param>
+        /// <param name="guarded">Per zone, whether an approach guard already watches it; null for none. A long angle in a guarded
+        /// doorway would be its third bot and stand in the stack's line of fire.</param>
+        /// <param name="view">Measures the clear view; asked at most once, only when the other tests pass.</param>
+        /// <param name="settings">Tunables.</param>
+        /// <param name="door">For a long angle, the first such zone's index; otherwise -1.</param>
+        public static DoorSpot Allows(IReadOnlyList<PlanDoor> doors, V3 player, V3 spot, float watchX, float watchZ,
+            IReadOnlyList<V3> others, IReadOnlyList<bool> guarded, DoorViewProbe view, DoorPlanSettings settings, out int door)
+        {
+            door = -1;
+            var viewed = false;
+            for (var i = 0; doors != null && i < doors.Count; i++)
+            {
+                var zone = doors[i].Zone;
+                var part = Contains(zone, spot);
+                if (part == DoorPart.Outside)
+                {
+                    continue;
+                }
+                var room = RoomSign(zone, player);
+                if (part != DoorPart.Threshold && !(Along(zone, spot) * room < 0f))
+                {
+                    return Refuse(out door);
+                }
+                if (!PointsOut(zone, room, watchX, watchZ, settings.LongAngleDegrees)
+                    || (guarded != null && i < guarded.Count && guarded[i]) || Occupied(zone, others))
+                {
+                    return Refuse(out door);
+                }
+                if (!viewed)
+                {
+                    if (view == null || !(view(spot, watchX, watchZ) >= settings.LongAngleMetres))
+                    {
+                        return Refuse(out door);
+                    }
+                    viewed = true;
+                }
+                if (door < 0)
+                {
+                    door = i;
+                }
+            }
+            return door >= 0 ? DoorSpot.LongAngle : DoorSpot.Clear;
+        }
+
+        /// <summary>
+        /// Fork v21: whether a follow spot may be at a spot: in no zone, and, for each zone the player stands in, on the player's
+        /// side of it. A follow spot is never a long angle.
+        /// </summary>
+        /// <param name="doors">The zones; null (the rules are off) allows every spot.</param>
+        /// <param name="player">The player's position.</param>
+        /// <param name="spot">The spot.</param>
+        public static bool AllowsFollowSpot(IReadOnlyList<PlanDoor> doors, V3 player, V3 spot)
+        {
+            for (var i = 0; doors != null && i < doors.Count; i++)
+            {
+                var zone = doors[i].Zone;
+                if (Contains(zone, spot) != DoorPart.Outside)
+                {
+                    return false;
+                }
+                if (Contains(zone, player) != DoorPart.Outside && !(Along(zone, spot) * RoomSign(zone, player) > 0f))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Fork v21, the in-fight cover rule: of the points held by other carry bots (where each stands, or where it is moving
+        /// to), the first lying in a zone that also holds the cover point (threshold or funnel); -1 when none does.
+        /// </summary>
+        /// <param name="zones">The zones around the cover point; null for none.</param>
+        /// <param name="cover">The cover point.</param>
+        /// <param name="held">The other bots' points.</param>
+        public static int Holder(IReadOnlyList<DoorZone> zones, V3 cover, IReadOnlyList<V3> held)
+        {
+            for (var z = 0; zones != null && z < zones.Count; z++)
+            {
+                if (Contains(zones[z], cover) == DoorPart.Outside)
+                {
+                    continue;
+                }
+                for (var i = 0; held != null && i < held.Count; i++)
+                {
+                    if (Contains(zones[z], held[i]) != DoorPart.Outside)
+                    {
+                        return i;
+                    }
+                }
+            }
+            return -1;
+        }
+
+        /// <summary>A point's horizontal distance along a zone's axis from the opening's middle (m).</summary>
+        private static float Along(DoorZone zone, V3 point)
+        {
+            return (point.X - zone.Centre.X) * zone.AxisX + (point.Z - zone.Centre.Z) * zone.AxisZ;
+        }
+
+        /// <summary>True when a horizontal watch direction lies within <paramref name="degrees"/> of the axis away from the room.</summary>
+        private static bool PointsOut(DoorZone zone, float room, float watchX, float watchZ, float degrees)
+        {
+            var length = (float)System.Math.Sqrt(watchX * watchX + watchZ * watchZ);
+            if (!(length > 0.001f))
+            {
+                return false;
+            }
+            var cos = -room * (zone.AxisX * watchX + zone.AxisZ * watchZ) / length;
+            var angle = System.Math.Acos(System.Math.Max(-1.0, System.Math.Min(1.0, cos))) * 180.0 / System.Math.PI;
+            return angle <= degrees + 0.001;
+        }
+
+        /// <summary>True when any of the points lies in the zone.</summary>
+        private static bool Occupied(DoorZone zone, IReadOnlyList<V3> points)
+        {
+            for (var i = 0; points != null && i < points.Count; i++)
+            {
+                if (Contains(zone, points[i]) != DoorPart.Outside)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Allows' refusal: no long-angle zone.</summary>
+        private static DoorSpot Refuse(out int door)
+        {
+            door = -1;
+            return DoorSpot.Refused;
+        }
+
+        /// <summary>Adds the zones within range that are not within MergeMetres of one already there, nearest first.</summary>
+        private static void AddMerged(IReadOnlyList<DoorZone> zones, bool traced, V3 player, DoorPlanSettings settings, List<PlanDoor> into)
+        {
+            if (zones == null)
+            {
+                return;
+            }
+            var near = new List<PlanDoor>();
+            for (var i = 0; i < zones.Count; i++)
+            {
+                if (V3.Distance(player, zones[i].Centre) <= settings.Range)
+                {
+                    near.Add(new PlanDoor(zones[i], traced));
+                }
+            }
+            SortByDistance(near, player);
+            foreach (var door in near)
+            {
+                var merged = false;
+                foreach (var other in into)
+                {
+                    merged |= V3.Distance(door.Zone.Centre, other.Zone.Centre) <= settings.MergeMetres;
+                }
+                if (!merged)
+                {
+                    into.Add(door);
+                }
+            }
+        }
+
+        /// <summary>Sorts zones nearest the player first; equally near ones keep their order (insertion sort: a dozen or two zones).</summary>
+        private static void SortByDistance(List<PlanDoor> doors, V3 player)
+        {
+            for (var i = 1; i < doors.Count; i++)
+            {
+                var door = doors[i];
+                var distance = V3.Distance(player, door.Zone.Centre);
+                var at = i;
+                while (at > 0 && V3.Distance(player, doors[at - 1].Zone.Centre) > distance)
+                {
+                    doors[at] = doors[at - 1];
+                    at--;
+                }
+                doors[at] = door;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fork v21: what a guard plan job needs to make its zones: the door zones near the player and the carry bots, and the doorway
+    /// zones the last indoor plan traced (the job replaces the latter with its own when it traces routes).
+    /// </summary>
+    public sealed class DoorSet
+    {
+        /// <summary>Zones from the game's door links.</summary>
+        public readonly List<DoorZone> Links = new();
+
+        /// <summary>Zones the squad's last indoor trace found.</summary>
+        public readonly List<DoorZone> Traced = new();
+    }
+
+    /// <summary>Fork v21: one door zone as a plan sees it: its geometry and where it came from.</summary>
+    public readonly struct PlanDoor
+    {
+        /// <summary>The zone.</summary>
+        public readonly DoorZone Zone;
+
+        /// <summary>True for a zone the indoor tracer found (a narrow point with no door link nearby); false for a door.</summary>
+        public readonly bool Traced;
+
+        /// <summary>Creates a zone entry.</summary>
+        public PlanDoor(DoorZone zone, bool traced)
+        {
+            Zone = zone;
+            Traced = traced;
+        }
+    }
+
+    /// <summary>Fork v21: whether a post may stand at a spot (<see cref="DoorZones.Allows"/>).</summary>
+    public enum DoorSpot
+    {
+        /// <summary>In no door zone.</summary>
+        Clear,
+        /// <summary>In a zone, as its long angle: the one bot watching a long sightline out through it.</summary>
+        LongAngle,
+        /// <summary>In a zone otherwise: no bot may stand there.</summary>
+        Refused,
+    }
+
+    /// <summary>Fork v21: the clear distance (m) from a spot at crouched eye height along a horizontal direction.</summary>
+    /// <param name="spot">The spot (at floor height).</param>
+    /// <param name="directionX">The X part of the direction.</param>
+    /// <param name="directionZ">The Z part.</param>
+    public delegate float DoorViewProbe(V3 spot, float directionX, float directionZ);
+
+    /// <summary>Fork v21: tunables for the doorway rules; the plugin uses the defaults, which are PLAN-BUILD-21.md's.</summary>
+    public sealed class DoorPlanSettings
+    {
+        /// <summary>A plan's zones are those whose centres lie within this far (m) of the player.</summary>
+        public float Range = 20f;
+
+        /// <summary>Zones whose centres are within this (m) of each other are one zone.</summary>
+        public float MergeMetres = 1f;
+
+        /// <summary>At most this many zones per plan, the nearest first.</summary>
+        public int MaxZones = 12;
+
+        /// <summary>A long angle watches within this many degrees of the axis, away from the player's room.</summary>
+        public float LongAngleDegrees = 25f;
+
+        /// <summary>The clear view (m) a long angle needs.</summary>
+        public float LongAngleMetres = DoorZones.LONG_ANGLE_METRES;
+
+        /// <summary>A bot still in a threshold this long (s) is given a new place (Core/DoorClear.cs).</summary>
+        public float StandSeconds = 2f;
+
+        /// <summary>A bot is still while it moves slower than this (m/s); the doorway measurement's value.</summary>
+        public float StillSpeed = 0.3f;
+
+        /// <summary>Samples farther apart than this (s) start the stand over.</summary>
+        public float MaxGap = 2f;
     }
 
     /// <summary>Tunables for <see cref="DoorwayRuns"/>; the plugin uses the defaults (PLAN-BUILD-20.md H3).</summary>

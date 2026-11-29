@@ -981,6 +981,12 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 return true;
             }
 
+            // Fork v21: a hold ends so a bot that has stood in a doorway can be sent out of it (McsBrainLayer.TryLeaveDoorway).
+            if (McsBotPlayerData.Fork.DoorStand.Due && C2Sain.DoorwayClear.On)
+            {
+                return true;
+            }
+
             UpdateCoverToShoot();
             var mcsLeadPlayerPos = BotOwner.GetMcsLeadPlayerPos(McsBotPlayerData);
             if (BotOwner.Position.McsSqrDistance(mcsLeadPlayerPos) > TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE)
@@ -1748,7 +1754,9 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
             // Fork: only spots in the player's own space (same floor, straight navmesh line from the player),
             // so bots stop pathing into the next room or onto another floor to stand "near" the player.
             Vector3[] corners;
-            if (!C2Sain.C2Nav.TryPickFollowSpot(leadPos.Value, BotOwner.Position, out _, out corners))
+            // Fork v21: with "Guard: keep doorways clear" on, the follow spot stays out of the door zones (null otherwise).
+            if (!C2Sain.C2Nav.TryPickFollowSpot(leadPos.Value, BotOwner.Position, out _, out corners,
+                C2Sain.TeamModes.DoorsOf(McsBotPlayerData?.McsAILeadPlayer)))
             {
                 if (!CanGetPathToRun(BotOwner.Position, leadPos.Value, McsBotPlayerData, out corners) || corners == null)
                 {

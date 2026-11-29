@@ -133,6 +133,40 @@ namespace MiyakoCarryService.Client.C2Sain
         public string GuardPostKind = "";
 
         /// <summary>
+        /// Fork v21: the current guard spot's pose and part on a doorway (GuardPost.Pose and Tag; the watch pose and none for a
+        /// follow spot). Written by McsGuardLayer, read by GuardWatchLogic and DoorwayClear.
+        /// </summary>
+        public float GuardPose = DoorStack.WATCH_POSE;
+        public PostTag GuardPostTag;
+
+        /// <summary>
+        /// Fork v21: a post the bot gave up after standing in a doorway (it takes a follow spot until its plan gives another), and one
+        /// it was sent back to once. McsGuardLayer only.
+        /// </summary>
+        public GuardPost GivenUpPost;
+        public GuardPost SentBackPost;
+
+        /// <summary>Fork v21: the bot's stand in a doorway (Core/DoorClear.cs): DoorwayClear writes, McsGuardLayer and McsBrainLayer take.</summary>
+        public readonly DoorStandTracker DoorStand = new();
+
+        /// <summary>Fork v21: when McsBrainLayer next checks whether a bot about to stop stands in a door zone.</summary>
+        public float NextDoorwayCheck;
+
+        /// <summary>
+        /// Fork v21: true while the bot walks out of a doorway (McsBrainLayer's "Mcs:LeaveDoorway"), so it does not copy a crouching or
+        /// prone player's pace (MovePolicy). Cleared at McsBrainLayer's next decision.
+        /// </summary>
+        public bool LeavingDoorway;
+
+        /// <summary>
+        /// Fork v21: keeps SeekCover vetoed for a few seconds after SAIN's cover point lay in a held doorway (Core/SquadRadius.cs),
+        /// the name of the bot that held it (for the refusal line while latched) and that line's rate limit. DecisionPolicy only.
+        /// </summary>
+        public readonly CoverVetoLatch DoorCoverLatch = new();
+        public string DoorHolder;
+        public readonly DoorRefusalLog DoorRefusals = new();
+
+        /// <summary>
         /// Fork v10: whether McsBaseLayer.LogReach has logged this bot's fallback move toward the closest
         /// reachable spot, and its staying put with no closer spot, since its last normal follow path.
         /// </summary>

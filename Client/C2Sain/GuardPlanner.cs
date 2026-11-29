@@ -44,6 +44,12 @@
 // beat cover just outside the first sector. Since fork v6 every outdoor post and Defend Me spot also
 // keeps out of the player's line of fire: no spot within LineOfFireClearance degrees of where the
 // player looks, or of the reported enemy for a post facing a contact report.
+//
+// Since fork v21 ("Guard: keep doorways clear", on by default; PLAN-BUILD-21.md) every plan gets the door zones around the
+// player (Core/DoorZones.cs Gather: the door links C2Sain/DoorZoneSource.cs reads and the doorway points the indoor trace finds)
+// and no post stands in one, except one long angle per doorway watching out through it. Indoors a second guard on a doorway
+// stacks behind the first on its side, the front one crouched and the back one standing (Core/DoorStack.cs), and a doorway gets at
+// most two guards. A caller that passes no doors (the setting off) gets build 20's placement.
 
 using System.Collections.Generic;
 using System.Text;
@@ -74,6 +80,22 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>Yaw of the sector the spot was searched in; a Defend Me shift searches the same sector again.</summary>
         public float SectorYaw;
+
+        /// <summary>Fork v21: the pose a bot watching from here takes (McsGuardLayer, GuardWatchLogic).</summary>
+        public float Pose = DoorStack.WATCH_POSE;
+
+        /// <summary>Fork v21: its part on a doorway: a stack's front or back, a long angle, or none.</summary>
+        public PostTag Tag;
+
+        /// <summary>Fork v21: the number, from 1, of the plan's door zone it belongs to (its doorway's or its long angle's); 0 for none.</summary>
+        public int Doorway;
+
+        /// <summary>Fork v21: true for an approach post watching a doorway, for the plan line.</summary>
+        public bool WatchesDoorway;
+
+        /// <summary>Fork v21: that doorway's approach point and the direction from it into the player's room, for the plan line.</summary>
+        public Vector3 DoorwayPoint;
+        public Vector3 DoorwayInward;
     }
 
     /// <summary>
@@ -122,6 +144,18 @@ namespace MiyakoCarryService.Client.C2Sain
         /// </summary>
         public string IndoorReport;
 
+        /// <summary>Fork v21: the doorway data the plan began with, or null with "Guard: keep doorways clear" off (build 20's rules).</summary>
+        public readonly DoorSet DoorSet;
+
+        /// <summary>Fork v21: the plan's door zones, nearest the player first; made in the first step, and again after an indoor trace.</summary>
+        public readonly List<PlanDoor> Doors = new();
+
+        /// <summary>
+        /// Fork v21: the doorway zones this plan's trace found, for the squad's next plans; null when the plan traced no routes or the
+        /// rules are off.
+        /// </summary>
+        public List<DoorZone> TracedDoors;
+
         // Cross-step state of the plan's steps (GuardPlanner.PlanSteps and its helpers).
         internal readonly List<Collider> Objects = new();
         internal readonly HashSet<(int, int, int)> Cells = new();
@@ -132,8 +166,9 @@ namespace MiyakoCarryService.Client.C2Sain
 
         private readonly PlanSlicer _slicer;
 
-        internal GuardPlanJob(Vector3 player, Vector3 look, PlanKey key, Vector3? threat, bool indoors, float minRange, float maxRange, bool heard, float now, System.Func<double> clockMs)
+        internal GuardPlanJob(Vector3 player, Vector3 look, PlanKey key, Vector3? threat, bool indoors, float minRange, float maxRange, bool heard, float now, System.Func<double> clockMs, DoorSet doors)
         {
+            DoorSet = doors;
             Player = player;
             Look = look;
             Key = key;
@@ -257,6 +292,12 @@ namespace MiyakoCarryService.Client.C2Sain
         private static readonly List<Collider> _syncObjects = new();
         private static readonly GuardFormationSettings _formation = new();
         private static readonly IndoorPlanSettings _indoor = new();
+
+        /// <summary>Fork v21: the doorway rules' tunables, the defaults.</summary>
+        private static readonly DoorPlanSettings _doorSettings = new();
+
+        /// <summary>Fork v21: the long-angle view test (a delegate made once, so a spot search allocates none).</summary>
+        private static readonly DoorViewProbe _viewProbe = ClearView;
         private static readonly List<Vector3> _samples = new();
         private static readonly List<bool> _inSpace = new();
         private static readonly List<float> _widths = new();
@@ -276,9 +317,10 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="heard">True when <paramref name="threat"/> is a heard sound, for the log header.</param>
         /// <param name="now">Game time (Time.time).</param>
         /// <param name="clockMs">The clock that times the job's steps; null (the plugin's choice) is the real one. The planner harness passes a scripted one.</param>
-        public static GuardPlanJob BeginPlan(Vector3 player, Vector3 look, PlanKey key, Vector3? threat, bool indoors, float minRange, float maxRange, bool heard, float now, System.Func<double> clockMs = null)
+        /// <param name="doors">Fork v21: the doorway data (see <see cref="GuardPlanJob.DoorSet"/>); null plans by build 20's rules.</param>
+        public static GuardPlanJob BeginPlan(Vector3 player, Vector3 look, PlanKey key, Vector3? threat, bool indoors, float minRange, float maxRange, bool heard, float now, System.Func<double> clockMs = null, DoorSet doors = null)
         {
-            return new GuardPlanJob(player, look, key, threat, indoors, minRange, maxRange, heard, now, clockMs);
+            return new GuardPlanJob(player, look, key, threat, indoors, minRange, maxRange, heard, now, clockMs, doors);
         }
 
         /// <summary>
@@ -306,6 +348,12 @@ namespace MiyakoCarryService.Client.C2Sain
                 minRange = Mathf.Min(minRange, maxRange - 1f);
             }
             CollectObjects(player, maxRange + 2f, job.Objects);
+            // Fork v21: the zones no post may stand in; an indoor trace makes them again with the doorways it finds.
+            var doors = job.DoorSet != null ? job.Doors : null;
+            if (doors != null)
+            {
+                DoorZones.Gather(job.DoorSet.Links, job.DoorSet.Traced, ToV3(player), _doorSettings, job.Doors);
+            }
             yield return PlanPhase.Setup;
 
             if (threat.HasValue)
@@ -316,7 +364,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 foreach (var yaw in yaws)
                 {
                     var fan = new SpotSearch();
-                    foreach (var step in SectorPostSteps(fan, job.Objects, player, yaw, _formation.FanWindows, minRange, maxRange, threat, indoors, posts, "fan", threatYaw))
+                    foreach (var step in SectorPostSteps(fan, job.Objects, player, yaw, _formation.FanWindows, minRange, maxRange, threat, indoors, posts, "fan", threatYaw, doors))
                     {
                         yield return step;
                     }
@@ -342,7 +390,7 @@ namespace MiyakoCarryService.Client.C2Sain
             if (botCount == 1)
             {
                 var solo = new SpotSearch();
-                foreach (var step in BestSpotSteps(solo, job.Objects, player, GuardFormation.SoloYaw(lookYaw), 90f, minRange, maxRange, null, indoors, posts, "solo", lineYaw: lookYaw))
+                foreach (var step in BestSpotSteps(solo, job.Objects, player, GuardFormation.SoloYaw(lookYaw), 90f, minRange, maxRange, null, indoors, posts, "solo", lineYaw: lookYaw, doors: doors))
                 {
                     yield return step;
                 }
@@ -353,7 +401,7 @@ namespace MiyakoCarryService.Client.C2Sain
             foreach (var yaw in GuardFormation.EvenYaws(botCount, lookYaw))
             {
                 var detail = new SpotSearch();
-                foreach (var step in SectorPostSteps(detail, job.Objects, player, yaw, _formation.DetailWindows, minRange, maxRange, null, indoors, posts, "detail", lookYaw))
+                foreach (var step in SectorPostSteps(detail, job.Objects, player, yaw, _formation.DetailWindows, minRange, maxRange, null, indoors, posts, "detail", lookYaw, doors))
                 {
                     yield return step;
                 }
@@ -373,7 +421,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="botCount">Living carry bots in the squad.</param>
         /// <param name="threat">A contact report to face, or null.</param>
         /// <param name="indoors">True inside the game's indoor zones; spots then need a straight navmesh line to the player.</param>
-        public static List<GuardPost> PlanDefend(Vector3 player, Vector3 look, int botCount, Vector3? threat, bool indoors)
+        /// <param name="doors">Fork v21: the door zones around the player; null keeps build 20's rules.</param>
+        public static List<GuardPost> PlanDefend(Vector3 player, Vector3 look, int botCount, Vector3? threat, bool indoors,
+            IReadOnlyList<PlanDoor> doors = null)
         {
             var posts = new List<GuardPost>();
             if (botCount <= 0)
@@ -385,7 +435,7 @@ namespace MiyakoCarryService.Client.C2Sain
             var lookYaw = GuardFormation.YawOf(look.x, look.z);
             foreach (var yaw in GuardFormation.EvenYaws(botCount, lookYaw))
             {
-                AddIfFound(posts, BestSpot(_syncObjects, player, yaw, window, DEFEND_MIN, DEFEND_MAX, threat, indoors, posts, "defend", lineYaw: lookYaw));
+                AddIfFound(posts, BestSpot(_syncObjects, player, yaw, window, DEFEND_MIN, DEFEND_MAX, threat, indoors, posts, "defend", lineYaw: lookYaw, doors: doors));
             }
             return posts;
         }
@@ -401,14 +451,16 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="current">The bot's current Defend Me spot.</param>
         /// <param name="botPos">The bot's position.</param>
         /// <param name="others">The other bots' spots.</param>
-        public static GuardPost ShiftDefend(Vector3 player, Vector3 look, GuardPost current, Vector3 botPos, int botCount, Vector3? threat, bool indoors, List<GuardPost> others)
+        /// <param name="doors">Fork v21: the door zones around the player; null keeps build 20's rules.</param>
+        public static GuardPost ShiftDefend(Vector3 player, Vector3 look, GuardPost current, Vector3 botPos, int botCount, Vector3? threat, bool indoors, List<GuardPost> others,
+            IReadOnlyList<PlanDoor> doors = null)
         {
             CollectObjects(player, DEFEND_MAX + 2f, _syncObjects);
             return BestSpot(_syncObjects, player, current.SectorYaw, DefendWindow(botCount), DEFEND_MIN, DEFEND_MAX, threat, indoors, others, "defend",
                 p => (p - current.Spot).sqrMagnitude >= SHIFT_MIN_MOVE * SHIFT_MIN_MOVE
                     && C2Nav.TryCompletePath(botPos, p, out var corners)
                     && C2Nav.PathLength(botPos, corners) <= SHIFT_MAX_PATH,
-                GuardFormation.YawOf(look.x, look.z));
+                GuardFormation.YawOf(look.x, look.z), doors);
         }
 
         /// <summary>
@@ -426,8 +478,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="botCount">Living carry bots in the squad.</param>
         /// <param name="indoors">True inside the game's indoor zones.</param>
         /// <param name="others">The other bots' spots (the helper's own excluded).</param>
+        /// <param name="doors">Fork v21: the door zones around the player; null keeps build 20's rules.</param>
         public static GuardPost PlanSupport(Vector3 player, Vector3 look, GuardPost callerPost, Vector3 callerPos, Vector3 helperPos, int botCount,
-            bool indoors, List<GuardPost> others, float minFromCaller, float maxFromCaller)
+            bool indoors, List<GuardPost> others, float minFromCaller, float maxFromCaller, IReadOnlyList<PlanDoor> doors = null)
         {
             var toCaller = callerPos - player;
             var yaw = callerPost != null ? callerPost.SectorYaw : GuardFormation.YawOf(toCaller.x, toCaller.z);
@@ -439,12 +492,12 @@ namespace MiyakoCarryService.Client.C2Sain
                     var fromCaller = Vector3.Distance(p, callerPos);
                     return fromCaller >= minFromCaller && fromCaller <= maxFromCaller && C2Nav.TryCompletePath(helperPos, p, out _);
                 },
-                GuardFormation.YawOf(look.x, look.z));
+                GuardFormation.YawOf(look.x, look.z), doors);
             if (spot != null)
             {
                 return spot;
             }
-            if (!C2Nav.TryPickFollowSpot(callerPos, helperPos, out var near, out _))
+            if (!C2Nav.TryPickFollowSpot(callerPos, helperPos, out var near, out _, doors, player))
             {
                 return null;
             }
@@ -480,6 +533,42 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
+        /// Fork v21: what a search beside one approach looks for: where to try (around the point, or behind a front bot), the
+        /// profile that scores it, the opening's frame (the doorway profile's wall rule) and what the post records about its doorway.
+        /// </summary>
+        private sealed class PostRequest
+        {
+            /// <summary>The approach point (the doorway, or where the routes leave).</summary>
+            public Vector3 Point;
+            /// <summary>Horizontal unit direction from it into the player's room.</summary>
+            public Vector3 Inward;
+            /// <summary>The numbers the candidates are tried and scored with.</summary>
+            public PostProfile Profile;
+            /// <summary>The two sides of the opening's frame.</summary>
+            public V3 FrameA;
+            public V3 FrameB;
+            /// <summary>Build 20's side bonus (the first guard's side, or 0), or a stack's side.</summary>
+            public int PartnerSide;
+            /// <summary>The stack's front bot, for a back bot; null otherwise.</summary>
+            public GuardPost Front;
+            /// <summary>The index of the door zone the approach point lies in, or -1.</summary>
+            public int Door = -1;
+            /// <summary>The post watches a doorway (for the plan line).</summary>
+            public bool WatchesDoorway;
+
+            /// <summary>The request for the second guard of this doorway: behind <paramref name="front"/>, on its side.</summary>
+            public PostRequest StackBehind(GuardPost front)
+            {
+                var side = IndoorApproaches.SideOf(ToV3(front.Spot), ToV3(Point), ToV3(Inward));
+                return new PostRequest
+                {
+                    Point = Point, Inward = Inward, Profile = Profile, FrameA = FrameA, FrameB = FrameB, PartnerSide = side != 0 ? side : 1,
+                    Front = front, Door = Door, WatchesDoorway = WatchesDoorway,
+                };
+            }
+        }
+
+        /// <summary>
         /// The post for one direction, as steps. Runs BestSpot in each sector of <paramref name="windows"/>
         /// (degrees either side of <paramref name="yaw"/>), narrowest first, and stops at the first sector
         /// whose best spot has cover. GuardFormation.ChooseWindow then picks that spot, or the narrowest bare
@@ -490,15 +579,16 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="windows">Sector half-widths to try, narrowest first.</param>
         /// <param name="kind">The post kind for the overlay and the log ("detail", "fan").</param>
         /// <param name="lineYaw">The line of fire to keep clear: where the player looks, or toward the reported enemy.</param>
+        /// <param name="doors">Fork v21: the plan's door zones, or null (build 20's rules).</param>
         private static IEnumerable<PlanPhase> SectorPostSteps(SpotSearch result, List<Collider> objects, Vector3 player, float yaw, float[] windows,
-            float minRange, float maxRange, Vector3? threat, bool indoors, List<GuardPost> taken, string kind, float lineYaw)
+            float minRange, float maxRange, Vector3? threat, bool indoors, List<GuardPost> taken, string kind, float lineYaw, IReadOnlyList<PlanDoor> doors)
         {
             var sectorPosts = new List<GuardPost>();
             var sectorResults = new List<bool?>();
             foreach (var window in windows)
             {
                 var search = new SpotSearch();
-                foreach (var step in BestSpotSteps(search, objects, player, yaw, window, minRange, maxRange, threat, indoors, taken, kind, lineYaw: lineYaw))
+                foreach (var step in BestSpotSteps(search, objects, player, yaw, window, minRange, maxRange, threat, indoors, taken, kind, lineYaw: lineYaw, doors: doors))
                 {
                     yield return step;
                 }
@@ -519,10 +609,11 @@ namespace MiyakoCarryService.Client.C2Sain
         /// no candidate qualifies.
         /// </summary>
         private static GuardPost BestSpot(List<Collider> objects, Vector3 player, float yaw, float window, float minRange, float maxRange,
-            Vector3? threat, bool indoors, List<GuardPost> taken, string kind, System.Func<Vector3, bool> accept = null, float? lineYaw = null)
+            Vector3? threat, bool indoors, List<GuardPost> taken, string kind, System.Func<Vector3, bool> accept = null, float? lineYaw = null,
+            IReadOnlyList<PlanDoor> doors = null)
         {
             var search = new SpotSearch();
-            foreach (var _ in BestSpotSteps(search, objects, player, yaw, window, minRange, maxRange, threat, indoors, taken, kind, accept, lineYaw))
+            foreach (var _ in BestSpotSteps(search, objects, player, yaw, window, minRange, maxRange, threat, indoors, taken, kind, accept, lineYaw, doors))
             {
             }
             return search.Best;
@@ -534,19 +625,24 @@ namespace MiyakoCarryService.Client.C2Sain
         /// from the player, at least MIN_POST_SPACING m from posts already taken, and reachable from the
         /// player (indoors on a straight navmesh line, outdoors by a short path). With
         /// <paramref name="lineYaw"/>, a spot within LineOfFireClearance degrees of that bearing is refused.
-        /// The result's Best is null when no candidate qualifies.
+        /// Since fork v21, with <paramref name="doors"/>, a spot in a door zone is refused unless it can be that zone's long angle
+        /// (DoorZones.Allows). The result's Best is null when no candidate qualifies.
         /// </summary>
         /// <param name="result">Receives the best spot and its score.</param>
         /// <param name="objects">The cover objects near the player (CollectObjects).</param>
         /// <param name="accept">An extra test a candidate must pass, run after the others; null accepts all.</param>
         /// <param name="lineYaw">The player's line of fire to keep clear, or null (indoor approach and gap posts).</param>
+        /// <param name="doors">The plan's door zones, or null (build 20's rules).</param>
+        /// <param name="guardedZones">Per zone, whether an approach guard watches it (no long angle there); null for none.</param>
         private static IEnumerable<PlanPhase> BestSpotSteps(SpotSearch result, List<Collider> objects, Vector3 player, float yaw, float window, float minRange, float maxRange,
-            Vector3? threat, bool indoors, List<GuardPost> taken, string kind, System.Func<Vector3, bool> accept = null, float? lineYaw = null)
+            Vector3? threat, bool indoors, List<GuardPost> taken, string kind, System.Func<Vector3, bool> accept = null, float? lineYaw = null,
+            IReadOnlyList<PlanDoor> doors = null, IReadOnlyList<bool> guardedZones = null)
         {
             var sector = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
             var guarded = threat ?? player + sector * 40f;
             var objectsTried = 0;
             var candidates = 0;
+            var others = doors != null ? SpotsOf(taken, null) : null;
 
             foreach (var collider in objects)
             {
@@ -631,6 +727,21 @@ namespace MiyakoCarryService.Client.C2Sain
                     watch.y = 0f;
                     watch = watch.sqrMagnitude > 0.01f ? watch.normalized : sector;
                 }
+                var tag = PostTag.None;
+                var number = 0;
+                if (doors != null)
+                {
+                    var verdict = DoorZones.Allows(doors, ToV3(player), ToV3(p), watch.x, watch.z, others, guardedZones, _viewProbe, _doorSettings, out var zone);
+                    if (verdict == DoorSpot.Refused)
+                    {
+                        return;
+                    }
+                    if (verdict == DoorSpot.LongAngle)
+                    {
+                        tag = PostTag.LongAngle;
+                        number = zone + 1;
+                    }
+                }
                 var score = C2Nav.ScoreCover(p, watch, out var covered);
                 score -= GuardFormation.AngleBetween(GuardFormation.YawOf(fromPlayer.x, fromPlayer.z), yaw) / Mathf.Max(window, 1f) * 0.75f;
                 score -= Mathf.Abs(distance - (minRange + maxRange) * 0.5f) / Mathf.Max(maxRange, 1f) * 0.5f;
@@ -638,9 +749,42 @@ namespace MiyakoCarryService.Client.C2Sain
                 if (score > result.BestScore)
                 {
                     result.BestScore = score;
-                    result.Best = new GuardPost { Spot = p, Watch = watch, Covered = covered, Kind = kind, SectorYaw = yaw };
+                    result.Best = new GuardPost { Spot = p, Watch = watch, Covered = covered, Kind = kind, SectorYaw = yaw, Tag = tag, Doorway = number };
                 }
             }
+        }
+
+        /// <summary>Fork v21: the spots of the posts already taken (without <paramref name="except"/>), for the long-angle test.</summary>
+        private static List<V3> SpotsOf(List<GuardPost> taken, GuardPost except)
+        {
+            var spots = new List<V3>(taken.Count);
+            foreach (var post in taken)
+            {
+                if (post != except)
+                {
+                    spots.Add(ToV3(post.Spot));
+                }
+            }
+            return spots;
+        }
+
+        /// <summary>
+        /// Fork v21: the clear distance (m), at crouched eye height, from a spot along a horizontal direction, up to
+        /// DoorZones.LONG_ANGLE_METRES: the long-angle view test.
+        /// </summary>
+        private static float ClearView(V3 spot, float directionX, float directionZ)
+        {
+            var direction = new Vector3(directionX, 0f, directionZ).normalized;
+            var origin = new Vector3(spot.X, spot.Y + CROUCHED_EYE, spot.Z);
+            return Physics.Raycast(origin, direction, out var hit, DoorZones.LONG_ANGLE_METRES, LayersMaskController.HighPolyWithTerrainMask)
+                ? hit.distance
+                : DoorZones.LONG_ANGLE_METRES;
+        }
+
+        /// <summary>A UnityEngine.Vector3 as the core's V3.</summary>
+        private static V3 ToV3(Vector3 v)
+        {
+            return new V3(v.x, v.y, v.z);
         }
 
         /// <summary>
@@ -752,6 +896,23 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             var left = exits.Count;
             report.Append($"{traced} route(s) traced, {left} left your space, {stayed} stayed in view");
+            var playerV3 = new V3(player.x, player.y, player.z);
+            var approaches = GuardFormation.ClusterExits(exits, playerV3, _formation);
+            if (job.DoorSet != null && left > 0)
+            {
+                // Fork v21: the doorways this trace found join the plan's zones, and the squad's later plans'.
+                var found = new List<DoorZone>();
+                foreach (var approach in approaches)
+                {
+                    Describe(approach, out var at, out var into, out var look, out var wide);
+                    if (look == ApproachKind.Doorway && DoorZones.TryTraced(ToV3(at), ToV3(into), wide, out var zone))
+                    {
+                        found.Add(zone);
+                    }
+                }
+                job.TracedDoors = found;
+                DoorZones.Gather(job.DoorSet.Links, found, playerV3, _doorSettings, job.Doors);
+            }
             if (traced < MIN_ROUTES || left == 0)
             {
                 report.Append(left == 0 && traced >= MIN_ROUTES ? "; no way out found" : "; too few routes").Append(", using the even detail");
@@ -763,8 +924,6 @@ namespace MiyakoCarryService.Client.C2Sain
                 yield break;
             }
 
-            var playerV3 = new V3(player.x, player.y, player.z);
-            var approaches = GuardFormation.ClusterExits(exits, playerV3, _formation);
             // The whole ranked list, not just botCount entries, so a bot whose approach offers no spot
             // tries the next one in rank instead of going straight to a gap.
             var order = IndoorApproaches.GuardOrder(approaches, lookYaw, approaches.Count * 2, _indoor);
@@ -772,6 +931,10 @@ namespace MiyakoCarryService.Client.C2Sain
             var outcome = new string[approaches.Count];
             var partnerSides = new int[approaches.Count];
             var coveredYaws = new List<float>();
+            // Fork v21: guards per doorway (a door zone, or an approach in none), and each doorway's first guard for the stack.
+            var doors = job.DoorSet != null ? job.Doors : null;
+            var doorGuards = new DoorGuards();
+            var fronts = new Dictionary<int, (GuardPost Post, PostRequest Request)>();
             foreach (var index in order)
             {
                 if (posts.Count >= botCount)
@@ -779,9 +942,45 @@ namespace MiyakoCarryService.Client.C2Sain
                     break;
                 }
                 var approach = approaches[index];
-                Describe(approach, out var point, out var inward, out _);
+                Describe(approach, out var point, out var inward, out var kind, out var width);
+                var door = doors != null ? DoorZones.IndexAt(doors, ToV3(point)) : -1;
+                var key = DoorGuards.Key(index, door);
+                PostRequest request;
+                if (doors != null && fronts.TryGetValue(key, out var first))
+                {
+                    // The doorway's second guard stacks behind the first, or goes elsewhere; no doorway gets a third, and no one
+                    // stacks behind a long angle.
+                    if (!doorGuards.MayAdd(key) || first.Post.Tag == PostTag.LongAngle)
+                    {
+                        continue;
+                    }
+                    request = first.Request.StackBehind(first.Post);
+                }
+                else
+                {
+                    request = new PostRequest { Point = point, Inward = inward, Door = door, PartnerSide = doors != null ? 0 : partnerSides[index] };
+                    if (doors == null)
+                    {
+                        request.Profile = IndoorApproaches.OpenProfile(_indoor);
+                    }
+                    else
+                    {
+                        request.Profile = IndoorApproaches.ProfileFor(kind, door >= 0, _indoor);
+                        request.WatchesDoorway = door >= 0 || kind == ApproachKind.Doorway;
+                        if (door >= 0)
+                        {
+                            DoorZones.FrameSides(doors[door].Zone, out request.FrameA, out request.FrameB);
+                        }
+                        else
+                        {
+                            var across = Vector3.Cross(Vector3.up, inward) * (width * 0.5f);
+                            request.FrameA = ToV3(point - across);
+                            request.FrameB = ToV3(point + across);
+                        }
+                    }
+                }
                 var search = new PostSearch();
-                foreach (var step in ApproachPostSteps(search, player, point, inward, maxRange, posts, partnerSides[index]))
+                foreach (var step in ApproachPostSteps(search, player, request, maxRange, posts, doors))
                 {
                     yield return step;
                 }
@@ -794,7 +993,22 @@ namespace MiyakoCarryService.Client.C2Sain
                 posts.Add(post);
                 coveredYaws.Add(approach.Yaw);
                 guards[index]++;
-                if (partnerSides[index] == 0)
+                if (doors != null)
+                {
+                    doorGuards.Add(key);
+                    if (request.Front == null)
+                    {
+                        fronts[key] = (post, request);
+                    }
+                    else
+                    {
+                        request.Front.Tag = PostTag.StackFront;
+                        request.Front.Pose = DoorStack.PoseFor(PostTag.StackFront);
+                        post.Tag = PostTag.StackBack;
+                        post.Pose = DoorStack.PoseFor(PostTag.StackBack);
+                    }
+                }
+                else if (partnerSides[index] == 0)
                 {
                     partnerSides[index] = IndoorApproaches.SideOf(new V3(post.Spot.x, post.Spot.y, post.Spot.z),
                         new V3(point.x, point.y, point.z), new V3(inward.x, 0f, inward.z));
@@ -809,12 +1023,15 @@ namespace MiyakoCarryService.Client.C2Sain
             for (var a = 0; a < approaches.Count; a++)
             {
                 var approach = approaches[a];
-                Describe(approach, out var point, out _, out var kind);
+                Describe(approach, out var point, out _, out var kind, out _);
                 var flat = point - player;
                 flat.y = 0f;
                 var turn = GuardFormation.Normalize(approach.Yaw - lookYaw);
                 var bearing = turn > 180f ? $"{360f - turn:0} deg left" : $"{turn:0} deg right";
-                var status = guards[a] >= 2 ? "guarded twice" : guards[a] == 1 ? "guarded" : outcome[a] != null ? $"unguarded ({outcome[a]})" : "unguarded (no bot left)";
+                var door = doors != null ? DoorZones.IndexAt(doors, ToV3(point)) : -1;
+                var status = guards[a] >= 2 ? "guarded twice" : guards[a] == 1 ? "guarded"
+                    : door >= 0 && doorGuards.Count(door) > 0 ? "guarded with its doorway"
+                    : outcome[a] != null ? $"unguarded ({outcome[a]})" : "unguarded (no bot left)";
                 report.Append(a == 0 ? "" : ", ").Append($"{kind.ToString().ToLowerInvariant()} {approach.Weight} route(s) {flat.magnitude:0} m {bearing} {status}");
             }
             if (posts.Count == 0)
@@ -823,11 +1040,22 @@ namespace MiyakoCarryService.Client.C2Sain
                 yield break;
             }
 
+            // Fork v21: a doorway the approach guards watch gets no long angle (it would be a third bot in their line).
+            bool[] guardedZones = null;
+            if (doors != null)
+            {
+                guardedZones = new bool[doors.Count];
+                for (var i = 0; i < guardedZones.Length; i++)
+                {
+                    guardedZones[i] = doorGuards.Count(i) > 0;
+                }
+            }
             var yaws = GuardFormation.FillGaps(coveredYaws, botCount, lookYaw);
             for (var i = coveredYaws.Count; i < yaws.Count && posts.Count < botCount; i++)
             {
                 var gap = new SpotSearch();
-                foreach (var step in BestSpotSteps(gap, job.Objects, player, yaws[i], 45f, Mathf.Min(minRange, 2f), maxRange, null, true, posts, "gap"))
+                foreach (var step in BestSpotSteps(gap, job.Objects, player, yaws[i], 45f, Mathf.Min(minRange, 2f), maxRange, null, true, posts, "gap",
+                    doors: doors, guardedZones: guardedZones))
                 {
                     yield return step;
                 }
@@ -836,8 +1064,8 @@ namespace MiyakoCarryService.Client.C2Sain
             result.Succeeded = true;
 
             // An approach's averaged point, the direction from it into the player's room (against the way
-            // its routes leave), and what it looks like (IndoorApproaches.Classify).
-            void Describe(Approach approach, out Vector3 point, out Vector3 inward, out ApproachKind kind)
+            // its routes leave), what it looks like (IndoorApproaches.Classify) and its average width.
+            void Describe(Approach approach, out Vector3 point, out Vector3 inward, out ApproachKind kind, out float width)
             {
                 point = new Vector3(approach.Exit.X, approach.Exit.Y, approach.Exit.Z);
                 var beyondSum = Vector3.zero;
@@ -856,7 +1084,8 @@ namespace MiyakoCarryService.Client.C2Sain
                     inward.y = 0f;
                 }
                 inward = inward.sqrMagnitude > 0.0001f ? inward.normalized : Vector3.forward;
-                kind = IndoorApproaches.Classify(widthSum / approach.Members.Count, beyondAvg.y - point.y, _indoor);
+                width = widthSum / approach.Members.Count;
+                kind = IndoorApproaches.Classify(width, beyondAvg.y - point.y, _indoor);
             }
         }
 
@@ -934,103 +1163,162 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// A post watching one approach (fork v9), as steps (one per candidate): candidates on rings 2-5 m from
-        /// the approach point, up to 75 degrees either side of the way into the player's room, each needing
-        /// to be on the navmesh on the player's floor, within <paramref name="maxRange"/> m of the player,
-        /// clear of the other posts, in the player's space and with a view of the approach at crouched eye
-        /// height. IndoorApproaches.ScorePost ranks the survivors (cover, a wall beside, an angle off
-        /// the axis, the other side from a first guard). The post watches the approach point. The result's
-        /// Best is null when nothing qualifies; its Why then says where the candidates fell out.
+        /// A post watching one approach (fork v9), as steps (one per candidate): candidates on the profile's rings and angles
+        /// around the approach point, or (fork v21, a doorway's second guard) the spots behind the first one (DoorStack.Candidates),
+        /// each needing to be on the navmesh on the player's floor, within <paramref name="maxRange"/> m of the player, clear of the
+        /// other posts (a stack's front bot excepted), in the player's space, not in a door zone (fork v21, DoorZones.Allows; the
+        /// back bot of a stack never) and with a view of the approach at crouched eye height, or for a back bot along its standing
+        /// line (DoorStack.Line). IndoorApproaches.ScorePost ranks the survivors (cover, a wall beside, an angle off the axis; up to
+        /// build 20, the other side from a first guard) and refuses a back spot that does not fit the stack. The post watches the
+        /// approach point. The result's Best is null when nothing qualifies; its Why then says where the candidates fell out.
         /// </summary>
-        /// <param name="point">The approach point (the doorway, or where the routes leave).</param>
-        /// <param name="inward">Horizontal unit direction from the approach into the player's room.</param>
-        /// <param name="partnerSide">IndoorApproaches.SideOf the first guard's post on this approach, or 0.</param>
-        private static IEnumerable<PlanPhase> ApproachPostSteps(PostSearch search, Vector3 player, Vector3 point, Vector3 inward, float maxRange, List<GuardPost> taken, int partnerSide)
+        /// <param name="request">The approach, its profile and (a stack) the front bot.</param>
+        /// <param name="doors">The plan's door zones, or null (build 20's rules).</param>
+        private static IEnumerable<PlanPhase> ApproachPostSteps(PostSearch search, Vector3 player, PostRequest request, float maxRange,
+            List<GuardPost> taken, IReadOnlyList<PlanDoor> doors)
         {
             var hard = LayersMaskController.HighPolyWithTerrainMask;
+            var point = request.Point;
+            var inward = request.Inward;
+            var profile = request.Profile;
+            var front = request.Front;
             var pointV3 = new V3(point.x, point.y, point.z);
             var inwardV3 = new V3(inward.x, 0f, inward.z);
             var playerV3 = new V3(player.x, player.y, player.z);
+            var others = doors != null ? SpotsOf(taken, front) : null;
             var bestScore = float.NegativeInfinity;
             GuardPost best = null;
-            int tries = 0, offMesh = 0, tooFar = 0, crowded = 0, outside = 0, noView = 0, badAngle = 0;
+            int tries = 0, offMesh = 0, tooFar = 0, crowded = 0, outside = 0, noView = 0, badAngle = 0, inDoorway = 0;
 
-            foreach (var distance in PostRings)
+            foreach (var raw in PostSpots(request))
             {
-                foreach (var angle in PostAngles)
+                // One step per candidate (the previous candidate's work ends here); see SPOT_BATCH.
+                if (tries > 0)
                 {
-                    // One step per candidate (the previous candidate's work ends here); see SPOT_BATCH.
-                    if (tries > 0)
+                    yield return PlanPhase.Posts;
+                }
+                tries++;
+                if (!NavMesh.SamplePosition(raw, out var hit, 0.6f, NavMesh.AllAreas) || Mathf.Abs(hit.position.y - player.y) > MAX_HEIGHT_FOR_SPACE)
+                {
+                    offMesh++;
+                    continue;
+                }
+                var p = hit.position;
+                var fromPlayer = p - player;
+                fromPlayer.y = 0f;
+                if (fromPlayer.magnitude > maxRange)
+                {
+                    tooFar++;
+                    continue;
+                }
+                var tooClose = false;
+                foreach (var other in taken)
+                {
+                    tooClose |= DoorStack.TooClose(ToV3(p), ToV3(other.Spot), other == front, MIN_POST_SPACING);
+                }
+                if (tooClose)
+                {
+                    crowded++;
+                    continue;
+                }
+                if (!C2Nav.IsInPlayersSpace(player, p))
+                {
+                    outside++;
+                    continue;
+                }
+                var watch = point - p;
+                watch.y = 0f;
+                watch = watch.sqrMagnitude > 0.01f ? watch.normalized : -inward;
+                var tag = PostTag.None;
+                var number = request.Door + 1;
+                if (doors != null)
+                {
+                    var verdict = DoorZones.Allows(doors, playerV3, new V3(p.x, p.y, p.z), watch.x, watch.z, others, null, _viewProbe, _doorSettings, out var zone);
+                    if (verdict == DoorSpot.Refused || (front != null && verdict != DoorSpot.Clear))
                     {
-                        yield return PlanPhase.Posts;
-                    }
-                    tries++;
-                    var raw = point + Quaternion.Euler(0f, angle, 0f) * inward * distance;
-                    if (!NavMesh.SamplePosition(raw, out var hit, 0.6f, NavMesh.AllAreas) || Mathf.Abs(hit.position.y - player.y) > MAX_HEIGHT_FOR_SPACE)
-                    {
-                        offMesh++;
+                        inDoorway++;
                         continue;
                     }
-                    var p = hit.position;
-                    var fromPlayer = p - player;
-                    fromPlayer.y = 0f;
-                    if (fromPlayer.magnitude > maxRange)
+                    if (verdict == DoorSpot.LongAngle)
                     {
-                        tooFar++;
-                        continue;
+                        tag = PostTag.LongAngle;
+                        number = zone + 1;
                     }
-                    var tooClose = false;
-                    foreach (var other in taken)
+                }
+                var blocked = front == null
+                    ? Physics.Linecast(p + Vector3.up * CROUCHED_EYE, point + Vector3.up * CROUCHED_EYE, hard)
+                    : Physics.Linecast(p + Vector3.up * DoorStack.FIRE_PORT, point + Vector3.up * DoorStack.TARGET_HEIGHT, hard);
+                if (blocked)
+                {
+                    noView++;
+                    continue;
+                }
+                var cover = C2Nav.ScoreCover(p, watch, out var covered);
+                var side = Vector3.Cross(Vector3.up, watch);
+                var wall = profile.FrameClearance > 0f
+                    ? WallScores(p, side, request, hard) || WallScores(p, -side, request, hard)
+                    : Physics.Raycast(p + Vector3.up, side, 1f, hard) || Physics.Raycast(p + Vector3.up, -side, 1f, hard);
+                var candidate = new PostCandidate { Spot = new V3(p.x, p.y, p.z), Cover = cover, WallBeside = wall, SightClear = true };
+                var score = IndoorApproaches.ScorePost(candidate, pointV3, inwardV3, playerV3, request.PartnerSide, profile,
+                    front != null ? ToV3(front.Spot) : (V3?)null, _indoor) - Random.value * 0.05f;
+                if (float.IsNegativeInfinity(score))
+                {
+                    badAngle++;
+                    continue;
+                }
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = new GuardPost
                     {
-                        tooClose |= (other.Spot - p).sqrMagnitude < MIN_POST_SPACING * MIN_POST_SPACING;
-                    }
-                    if (tooClose)
-                    {
-                        crowded++;
-                        continue;
-                    }
-                    if (!C2Nav.IsInPlayersSpace(player, p))
-                    {
-                        outside++;
-                        continue;
-                    }
-                    if (Physics.Linecast(p + Vector3.up * CROUCHED_EYE, point + Vector3.up * CROUCHED_EYE, hard))
-                    {
-                        noView++;
-                        continue;
-                    }
-                    var watch = point - p;
-                    watch.y = 0f;
-                    watch = watch.sqrMagnitude > 0.01f ? watch.normalized : -inward;
-                    var cover = C2Nav.ScoreCover(p, watch, out var covered);
-                    var side = Vector3.Cross(Vector3.up, watch);
-                    var wall = Physics.Raycast(p + Vector3.up, side, 1f, hard) || Physics.Raycast(p + Vector3.up, -side, 1f, hard);
-                    var candidate = new PostCandidate { Spot = new V3(p.x, p.y, p.z), Cover = cover, WallBeside = wall, SightClear = true };
-                    var score = IndoorApproaches.ScorePost(candidate, pointV3, inwardV3, playerV3, partnerSide, _indoor) - Random.value * 0.05f;
-                    if (float.IsNegativeInfinity(score))
-                    {
-                        badAngle++;
-                        continue;
-                    }
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        best = new GuardPost { Spot = p, Watch = watch, Covered = covered, Kind = "approach", SectorYaw = GuardFormation.YawOf(fromPlayer.x, fromPlayer.z) };
-                    }
+                        Spot = p, Watch = watch, Covered = covered, Kind = "approach", SectorYaw = GuardFormation.YawOf(fromPlayer.x, fromPlayer.z),
+                        Tag = tag, Doorway = number, WatchesDoorway = request.WatchesDoorway, DoorwayPoint = point, DoorwayInward = inward,
+                    };
                 }
             }
             yield return PlanPhase.Posts;
             search.Best = best;
             search.Why = best != null ? null
-                : $"no spot: {tries} tries, {offMesh} off the navmesh or on another floor, {tooFar} too far from you, {crowded} beside another post, "
-                    + $"{outside} outside your space, {noView} with no view of it, {badAngle} too close, too far or in your way";
+                : $"no {(front != null ? "stack " : "")}spot: {tries} tries, {offMesh} off the navmesh or on another floor, {tooFar} too far from you, {crowded} beside another post, "
+                    + $"{outside} outside your space, {(doors != null ? $"{inDoorway} in a doorway, " : "")}{noView} with no view of it, {badAngle} too close, too far or in your way";
         }
 
-        /// <summary>Distances (m) from an approach point at which ApproachPostSteps tries spots.</summary>
-        private static readonly float[] PostRings = { 2f, 3f, 4f, 5f };
+        /// <summary>
+        /// The spots ApproachPostSteps tries for one request, in order: the profile's rings (nearest first) and angles around the
+        /// approach point, or, behind a stack's front bot, DoorStack.Candidates.
+        /// </summary>
+        private static List<Vector3> PostSpots(PostRequest request)
+        {
+            var spots = new List<Vector3>();
+            if (request.Front == null)
+            {
+                foreach (var distance in request.Profile.Rings)
+                {
+                    foreach (var angle in request.Profile.Angles)
+                    {
+                        spots.Add(request.Point + Quaternion.Euler(0f, angle, 0f) * request.Inward * distance);
+                    }
+                }
+                return spots;
+            }
+            var behind = new List<V3>();
+            DoorStack.Candidates(ToV3(request.Front.Spot), ToV3(request.Point), ToV3(request.Inward), request.PartnerSide, behind);
+            foreach (var spot in behind)
+            {
+                spots.Add(new Vector3(spot.X, spot.Y, spot.Z));
+            }
+            return spots;
+        }
 
-        /// <summary>Degrees either side of the way into the player's room at which ApproachPostSteps tries spots.</summary>
-        private static readonly float[] PostAngles = { 0f, 20f, -20f, 40f, -40f, 60f, -60f, 75f, -75f };
+        /// <summary>
+        /// Fork v21, the doorway profile: a wall within 1 m beside a post in one direction, farther than the profile's frame
+        /// clearance from the opening's frame (IndoorApproaches.WallCounts).
+        /// </summary>
+        private static bool WallScores(Vector3 spot, Vector3 direction, PostRequest request, int hard)
+        {
+            return Physics.Raycast(spot + Vector3.up, direction, out var hit, 1f, hard)
+                && IndoorApproaches.WallCounts(ToV3(hit.point), request.FrameA, request.FrameB, request.Profile.FrameClearance);
+        }
 
         /// <summary>
         /// Collects colliders near the player that can serve as cover into <paramref name="into"/>, using
@@ -1091,7 +1379,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// For the diagnostic log only: one bot's post as planned, e.g. "detail post 9 m from you, 45 deg
         /// right of your view, with cover (bush); walk 11 m". Flags a post the bot has no complete navmesh
-        /// path to, since the bot then stops short of it. Runs one path query.
+        /// path to, since the bot then stops short of it. Since fork v21 a doorway post's line ends with the doorway it watches and
+        /// its tag (DoorStack.PostText). Runs one path query.
         /// </summary>
         /// <param name="player">The player's position when the plan was made.</param>
         /// <param name="look">The player's view direction then.</param>
@@ -1121,8 +1410,12 @@ namespace MiyakoCarryService.Client.C2Sain
             {
                 walk = $"walk {C2Nav.PathLength(botPos, path.corners):0} m";
             }
+            var fromDoor = post.Spot - post.DoorwayPoint;
+            fromDoor.y = 0f;
+            var offAxis = post.WatchesDoorway && fromDoor.sqrMagnitude > 0.0001f ? Mathf.Abs(Vector3.SignedAngle(post.DoorwayInward, fromDoor, Vector3.up)) : 0f;
             return $"{post.Kind} post {toPost.magnitude:0} m from you, {Mathf.Abs(angle):0} deg {(angle >= 0f ? "right" : "left")} of your view, "
-                + $"{(post.Covered ? "with" : "without")} cover ({C2Nav.DescribeCover(post.Spot, post.Watch)}); {walk}";
+                + $"{(post.Covered ? "with" : "without")} cover ({C2Nav.DescribeCover(post.Spot, post.Watch)}); {walk}"
+                + DoorStack.PostText(post.Tag, post.Doorway, post.WatchesDoorway, fromDoor.magnitude, offAxis);
         }
 
         /// <summary>Adds a post when one was found.</summary>

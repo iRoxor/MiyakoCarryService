@@ -18,8 +18,13 @@
 //     watch from it. A bot counts as at its post or spot within 1.25 m, or once it
 //     stalls within 3 m of it (Core/ArrivalWatch.cs, since fork v7);
 //   - with no post or spot, fall back to a follow spot near the player.
+// Since fork v21, with "Guard: keep doorways clear" on, follow spots stay out of
+// door zones, and a bot that DoorwayClear finds standing in a doorway walks back to
+// its post (once per post) or gives it up for a follow spot until its plan offers
+// another (Core/DoorClear.cs).
 // Writes the bot's fork state (guard spot, watch direction, cover flag, post
-// kind, hurry and look-outward flags). Reads and writes no files.
+// kind, pose and doorway part, hurry and look-outward flags). Reads and writes no
+// files.
 
 using System;
 using System.Collections.Generic;
@@ -96,6 +101,7 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
 
                 var fork = data.Fork;
                 var leadPos = lead.Position;
+                fork.LeavingDoorway = false; // Fork v21: a follow's walk out of a doorway ends when this layer takes the bot
 
                 if (fork.Engage.FlankActive)
                 {
@@ -111,6 +117,17 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
 
                 var defending = TeamModes.IsDefending(data.McsAILeadPlayer);
                 var post = defending ? TeamModes.GetDefendPost(data.McsAILeadPlayer, BotOwner) : TeamModes.GetGuardPost(data.McsAILeadPlayer, BotOwner);
+                // Fork v21: a post given up after a stand in a doorway stays given up until the plan offers another.
+                var doorRules = DoorwayClear.On;
+                if (doorRules && post != null && post == fork.GivenUpPost)
+                {
+                    post = null;
+                }
+                var leaving = doorRules && fork.DoorStand.Take();
+                if (leaving)
+                {
+                    post = LeaveDoorway(data, fork, post);
+                }
                 if (post != null)
                 {
                     fork.HasGuardSpot = true;
@@ -119,10 +136,16 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
                     fork.GuardOutward = post.Watch;
                     fork.GuardSpotCovered = post.Covered;
                     fork.GuardPostKind = post.Kind;
+                    fork.GuardPose = post.Pose;
+                    fork.GuardPostTag = post.Tag;
                 }
-                else if (fork.GuardPostKind != "follow" || !fork.HasGuardSpot || Vector3.Distance(fork.GuardSpotForPlayer, leadPos) > RESPOT_PLAYER_MOVE)
+                else if (leaving || fork.GuardPostKind != "follow" || !fork.HasGuardSpot || Vector3.Distance(fork.GuardSpotForPlayer, leadPos) > RESPOT_PLAYER_MOVE)
                 {
                     PickFollowSpot(fork, leadPos);
+                    if (leaving && fork.HasGuardSpot)
+                    {
+                        DoorwayClear.LogMovedOut(data, DoorMove.FollowSpot);
+                    }
                 }
 
                 var toSpot = fork.HasGuardSpot ? Vector3.Distance(BotOwner.Position, fork.GuardSpot) : 0f;
@@ -172,15 +195,46 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
         }
 
         /// <summary>
+        /// Fork v21: what a bot that has stood in a doorway does (DoorClearRules.Choose): walk back to its post, once per post, when
+        /// the post still lies clear of the doorways (a long angle always does) and the bot is short of it; otherwise give the post up
+        /// for a follow spot. Writes the bot's sent-back and given-up posts, restarts its arrival watch and logs a walk back.
+        /// </summary>
+        /// <param name="data">The carry bot's MCS data.</param>
+        /// <param name="fork">Its fork state.</param>
+        /// <param name="post">Its plan's post, or null.</param>
+        /// <returns>The post to hold, or null for a follow spot.</returns>
+        private GuardPost LeaveDoorway(MiyakoCarryService.Client.Datas.McsBotPlayerData data, BotForkState fork, GuardPost post)
+        {
+            var allowed = post != null && (post.Tag == PostTag.LongAngle
+                || DoorZones.IndexAt(TeamModes.DoorsOf(data.McsAILeadPlayer), FollowWatch.ToV3(post.Spot)) < 0);
+            var toPost = post != null ? Vector3.Distance(BotOwner.Position, post.Spot) : 0f;
+            var move = DoorClearRules.Choose(post != null, allowed, toPost, _arrival.AtSpotMetres, post != null && fork.SentBackPost == post);
+            if (move == DoorMove.WalkToPost)
+            {
+                fork.SentBackPost = post;
+                fork.Arrival.Clear();
+                DoorwayClear.LogMovedOut(data, move);
+                return post;
+            }
+            if (post != null)
+            {
+                fork.GivenUpPost = post;
+            }
+            return null;
+        }
+
+        /// <summary>
         /// Fallback when the squad's guard plan has no post for this bot: a follow spot near the player,
-        /// watching away from them. Writes the result to the fork state.
+        /// watching away from them; since fork v21 outside the door zones. Writes the result to the fork state.
         /// </summary>
         private void PickFollowSpot(BotForkState fork, Vector3 leadPos)
         {
             fork.GuardPostKind = "follow";
             fork.GuardSpotCovered = false;
             fork.GuardSpotForPlayer = leadPos;
-            if (C2Nav.TryPickFollowSpot(leadPos, BotOwner.Position, out var followSpot, out _))
+            fork.GuardPose = DoorStack.WATCH_POSE;
+            fork.GuardPostTag = PostTag.None;
+            if (C2Nav.TryPickFollowSpot(leadPos, BotOwner.Position, out var followSpot, out _, TeamModes.DoorsOf(McsBotPlayerData?.McsAILeadPlayer)))
             {
                 var away = followSpot - leadPos;
                 away.y = 0f;

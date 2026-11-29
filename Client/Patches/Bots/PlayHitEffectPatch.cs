@@ -27,9 +27,10 @@ namespace MiyakoCarryService.Client.Patches.Bots
         private static bool _loggedError;
 
         /// <summary>
-        /// Hands a bullet fired from outside the squads to the near-miss rule, once per hit point and frame: a point the game has
-        /// already processed this frame (ClientGameWorld.ShotDelegate can call PlayHitEffect from two places) is skipped; the game's
-        /// method adds it right after this prefix. Never throws into the game and never skips its method.
+        /// Hands a bullet fired from outside the squads (a grenade's fragments too; the rule skips those) to the near-miss rule, once
+        /// per hit point and frame: a point the game has already processed this frame (ClientGameWorld.ShotDelegate can call
+        /// PlayHitEffect from two places) is skipped; the game's method adds it right after this prefix. Never throws into the game
+        /// and never skips its method.
         /// </summary>
         /// <param name="__instance">The game's effects commutator.</param>
         /// <param name="info">The bullet at its hit point.</param>
@@ -57,7 +58,7 @@ namespace MiyakoCarryService.Client.Patches.Bots
 
                 if (!__instance.IsHitPointAlreadyProcessed(info.HitPoint))
                 {
-                    NearMissWatch.Handle(shooter, info.HitPoint);
+                    NearMissWatch.Handle(shooter, info);
                 }
             }
             catch (Exception e)

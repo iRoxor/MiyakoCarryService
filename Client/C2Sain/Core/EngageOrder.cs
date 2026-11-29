@@ -13,8 +13,8 @@
 // ends on arrival, when the enemy comes into view, when the bot is shot at, when the
 // bot strays beyond the stance's leash range from the player (since fork v17), when a
 // recall begins or its grace is running (EndFlank, since v17), when the squad moves to
-// another target or the Defend Me hold applies to the bot (since v19), or after
-// FlankTimeoutSeconds. One leg is run per enemy position; a new leg needs
+// another target or the Defend Me hold applies to the bot (since v19), when the bot is
+// wounded (since v20), or after FlankTimeoutSeconds. One leg is run per enemy position; a new leg needs
 // the enemy's known position to move by FlankReplanDistance. Whether a leg may be
 // planned at all near the leash range is Core/LeashRules.cs; who may flank, and
 // against whom, is Core/FlankTurn.cs (fork v19).
@@ -51,6 +51,12 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>Fork v19: the Defend Me hold applies to the bot now, so its leg was dropped (EndFlank).</summary>
         Hold,
+
+        /// <summary>
+        /// Fork v20 (PLAN-BUILD-20.md addendum I5): the bot is below the "wounded bots stop chasing below" health, so its leg was
+        /// dropped (EndFlank).
+        /// </summary>
+        Wounded,
     }
 
     /// <summary>Tunables for <see cref="EngageOrder"/>.</summary>

@@ -6,7 +6,8 @@
 // DecisionPolicy from SAIN's decision prefix, about ten times a second per bot; OnFlankLeg by C2Gate; CurrentStance by
 // DecisionPolicy, ForkCommands, SainGrenadePatch, HoldFireGate, SquadCombat and ForkDebug; FightRadius by DecisionPolicy, C2Gate
 // and SquadCombat. Writes the bot's fork state (applied stance, tactics, flank leg, role), the squad's flank turn (SquadCombat) and,
-// through SainBridge, SAIN's personality and search delay for the bot. Reads and writes no files.
+// through SainBridge, SAIN's personality and search delay for the bot. Reads the bot's health through DecisionPolicy (fork v20,
+// OnFlankLeg). Reads and writes no files.
 //
 // Per stance (the user's spec, 2026-11-08, and mapping choice, 2026-11-09):
 //   - Passive (fork v18), Reactive (the v11 Passive) and Defensive: SAIN's Normal personality, SAIN's own search delay, no tactics.
@@ -25,7 +26,9 @@
 //         during a recall's no-chase grace, while the chase leash is returning the bot, when the bot is past 0.8 of the
 //         leash range from the player or the enemy past the whole range; a leg's end lies within 0.8 of the range;
 //         a running leg ends as Leash past the range and is dropped when a recall begins or its grace runs. Since fork v19 a
-//         bot under the Defend Me hold plans none, and a running leg is dropped when the hold applies.
+//         bot under the Defend Me hold plans none, and a running leg is dropped when the hold applies. Since fork v20 a wounded
+//         bot (below the "wounded bots stop chasing below" health; Core/SquadRadius.cs) plans none, drops a running leg as
+//         Wounded, and hands its turn on at once.
 //   - Hyper-aggressive: GigaChad or Wreckless (the reckless-personality setting), search delay cut to
 //     RECKLESS_SEARCH_DELAY; SAIN does the rest, as the old Engage Enemy Wrecklessly did.
 // The leash per stance is applied by DecisionPolicy, not here.
@@ -186,9 +189,10 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="squad">SAIN's squad decision.</param>
         /// <param name="enemy">The enemy SAIN is deciding about; may be null.</param>
         /// <param name="now">Game time in seconds.</param>
+        /// <param name="wounded">Fork v20: the bot is too hurt to chase or flank (SquadDecisionRules.IsWounded).</param>
         /// <param name="reason">Overlay text describing what the tactics did, or null.</param>
         public static bool Apply(BotComponent bot, BotOwner botOwner, McsBotPlayerData data,
-            ref ECombatDecision solo, ref ESquadDecision squad, Enemy enemy, float now, out string reason)
+            ref ECombatDecision solo, ref ESquadDecision squad, Enemy enemy, float now, bool wounded, out string reason)
         {
             reason = null;
             var fork = data.Fork;
@@ -225,7 +229,7 @@ namespace MiyakoCarryService.Client.C2Sain
             {
                 var flankPoint = ToVector3(order.FlankPoint);
                 FlankEnd flankEnd;
-                if (TryDropFlank(order, graceRunning, held, focusOn, targetId, fork.FlankEnemyId, out var dropped))
+                if (TryDropFlank(order, graceRunning, held, wounded, focusOn, targetId, fork.FlankEnemyId, out var dropped))
                 {
                     flankEnd = dropped;
                 }
@@ -245,6 +249,11 @@ namespace MiyakoCarryService.Client.C2Sain
             }
 
             GetRole(botOwner, data, squadCombat?.Flank, now, out var isFlanker, out var count, out var anyFlanking, out var coveringVoice);
+            // Fork v20: a wounded turn holder hands its turn on at once instead of idling it away.
+            if (FlankRules.HandsOnTurn(isFlanker, wounded))
+            {
+                squadCombat?.Flank.Pass();
+            }
             if (count >= 2 && !isFlanker)
             {
                 fork.EngageRole = "cover";
@@ -285,8 +294,9 @@ namespace MiyakoCarryService.Client.C2Sain
                 var enemyId = enemy.EnemyProfileId;
                 // Fork v17: no leg while the grace runs, while the leash is bringing the bot back, or near the edge of the range.
                 // Fork v19: only the squad's one flanker, only against the squad's target, never while holding a Defend spot.
+                // Fork v20: never while wounded.
                 if (order.ShouldPlanFlank(anchor, _settings)
-                    && FlankRules.MayPlan(isFlanker, anyFlanking, held, focusOn, targetId, enemyId)
+                    && FlankRules.MayPlan(isFlanker, anyFlanking, held, focusOn, targetId, enemyId, wounded)
                     && LeashRules.CanPlanFlank(graceRunning, fork.Leash.Returning, botToPlayer, enemyToPlayer, rangeLimit, _leashRules))
                 {
                     var playerPos = lead != null ? lead.Position : botOwner.Position;
@@ -314,19 +324,17 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// Fork v19 (v17 had the first reason only): ends a running flank leg for a reason the leg itself does not test: the recall's
-        /// no-flank grace is running, the Defend Me hold applies to the bot, or the squad has moved to another target. Writes the
-        /// bot's flank state.
+        /// Fork v19 (v17 had the first reason only): ends a running flank leg for a reason the leg itself does not test
+        /// (Core/FlankTurn.cs FlankRules.DropReason): the recall's no-flank grace is running (before v17 the grace saw only
+        /// chases), the Defend Me hold applies to the bot, the bot is wounded (fork v20), or the squad has moved to another
+        /// target. Writes the bot's flank state.
         /// </summary>
         /// <param name="why">The reason it was dropped.</param>
         /// <returns>True when the leg was dropped.</returns>
-        private static bool TryDropFlank(EngageOrder order, bool graceRunning, bool held, bool focusOn, string targetId, string legEnemyId, out FlankEnd why)
+        private static bool TryDropFlank(EngageOrder order, bool graceRunning, bool held, bool wounded, bool focusOn, string targetId,
+            string legEnemyId, out FlankEnd why)
         {
-            // A recall just ended: no flank leg is continued during its no-chase time (before v17 the grace saw only chases).
-            why = graceRunning ? FlankEnd.Recall
-                : held ? FlankEnd.Hold
-                : !FlankRules.LegStillOnTarget(focusOn, targetId, legEnemyId) ? FlankEnd.Target
-                : FlankEnd.None;
+            why = FlankRules.DropReason(graceRunning, held, wounded, focusOn, targetId, legEnemyId);
             return why != FlankEnd.None && order.EndFlank(why);
         }
 
@@ -335,8 +343,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// (called by C2Gate). Also ends a leg that no SAIN decision is ticking: on arrival, after the
         /// leg's time limit, when the bot's stance no longer runs tactics, since fork v17, when the
         /// bot is beyond the stance's leash range from the player or a recall's no-flank grace is running,
-        /// and, since fork v19, when the Defend Me hold applies to the bot or the squad has another target.
-        /// Logs a leg that ends here.
+        /// since fork v19, when the Defend Me hold applies to the bot or the squad has another target, and,
+        /// since fork v20, when the bot is wounded. Logs a leg that ends here.
         /// </summary>
         /// <param name="botOwner">The carry bot.</param>
         /// <param name="data">Its MCS data.</param>
@@ -358,8 +366,9 @@ namespace MiyakoCarryService.Client.C2Sain
                 LogDebug(botOwner, "flank leg dropped: stance changed");
                 return false;
             }
-            if (TryDropFlank(order, fork.Leash.GraceLeft(now) > 0f, TeamModes.TryGetHold(data.McsAILeadPlayer, botOwner, out _), SquadCombat.FocusOn,
-                    TeamModes.CombatOf(data.McsAILeadPlayer)?.TargetId, fork.FlankEnemyId, out var dropped))
+            if (TryDropFlank(order, fork.Leash.GraceLeft(now) > 0f, TeamModes.TryGetHold(data.McsAILeadPlayer, botOwner, out _),
+                    DecisionPolicy.IsWounded(botOwner, stance), SquadCombat.FocusOn, TeamModes.CombatOf(data.McsAILeadPlayer)?.TargetId,
+                    fork.FlankEnemyId, out var dropped))
             {
                 LogDebug(botOwner, $"flank leg ended: {dropped}");
                 return false;

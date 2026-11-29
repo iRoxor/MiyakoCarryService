@@ -227,9 +227,10 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     public static class SquadDecisionRules
     {
         /// <summary>
-        /// Fork v20: whether a bot is too hurt to chase: the rule is on, its health share is below the threshold (exactly at it is
-        /// not below), and its stance retreats when wounded (every stance but Hyper-aggressive). The user's build 19 raid: 冉星
-        /// went to SAIN's Search with 109 of 440 health at 04:49 and died at 04:51 (PLAN-BUILD-20.md, evidence 6).
+        /// Fork v20: whether a bot is too hurt to chase, or (addendum I5) to flank: the rule is on, its health share is below the
+        /// threshold (exactly at it is not below), and its stance retreats when wounded (every stance but Hyper-aggressive). The
+        /// user's build 19 raid: 冉星 went to SAIN's Search with 109 of 440 health at 04:49 and died at 04:51 (PLAN-BUILD-20.md,
+        /// evidence 6).
         /// </summary>
         /// <param name="healthShare">The bot's health as a share of its maximum.</param>
         /// <param name="woundedBelow">The threshold share; 0 turns the rule off.</param>

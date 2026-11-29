@@ -1,23 +1,29 @@
 // NearMissWatch.cs -- fork v20: what a bullet passing near the squad does, and the "near miss:" line (the rules are Core/NearMiss.cs).
 //
 // Caller: Patches/Bots/PlayHitEffectPatch.cs, once for every hit point of every bullet fired by anyone outside the squads, on the
-// host. Reads the shooter's position, fire port and game goal enemy, and every living carry bot's and squad player's position.
+// host. Reads the bullet's origins and hit point, the shooter's position and game goal enemy, the carry bots' groups' enemy lists,
+// and every living carry bot's and squad player's position. A shot whose root started more than 5 m from its shooter is skipped (an
+// explosion's fragments); otherwise the path runs from where this flight began to the hit point.
 // For a carry bot the path passes within 2.5 m of, whoever the shooter aims at (what MCS meant to do, and never did):
-// LastShotAtTime (the bot counts as shot at: its squad goes into combat, Reactive releases, a flank stops), a little suppression,
-// the shooter added to the bot's group, and MCS's call to the squad (CalcGoalEnemy: SAIN bots get a squadmate sighting). The
-// shooter is marked hostile (TeamModes.MarkHostile: new Passive may answer it, and it counts as shooting at you in the squad's
-// target choice) only when its goal enemy is that squad's player or one of its carry bots: for a bot, ShotNearBot; for the
-// player, ShotNearPlayer.
+// LastShotAtTime (the bot counts as shot at: its squad goes into combat, Reactive releases, a flank stops) and a little
+// suppression. For each squad with such a bot, at most once per shooter every 0.5 s: the shooter is added to the group of one of
+// those bots that does not count it as an enemy yet, but only when it aims at the squad, and MCS's call to the squad
+// (CalcGoalEnemy: SAIN bots get a squadmate sighting) is made when it aims at the squad or is an enemy already. So a stray round
+// never makes an enemy, which matters in Scav raids.
+// The shooter is marked hostile (TeamModes.MarkHostile: the new Passive may answer it, it counts as shooting at you in the squad's
+// target choice, and a mark on the player releases Reactive) only when its goal enemy is that squad's player or one of its carry
+// bots: for a bot, ShotNearBot; for the player, ShotNearPlayer.
 //
 // Writes, only while "Debug: diagnostic log" is on, at most one line per shooter every 10 s (read by
 // .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py; append words, never reword):
 //   near miss: <enemy> -> <bot|you>, <d> m from its path (aiming at <you|name|nobody>)
-// naming the person the path passed closest to. Holds the one NearMissLog; BrainMgr.OnRaidEnded calls Clear(). Reads and writes no
-// files.
+// naming the person the path passed closest to. Holds the one NearMissLog and the one NearMissCalls; BrainMgr.OnRaidEnded calls
+// Clear(). Reads and writes no files.
 
 using System.Collections.Generic;
 using Comfort.Common;
 using EFT;
+using EFT.Ballistics;
 using MiyakoCarryService.Client.C2Sain.Core;
 using MiyakoCarryService.Client.Extensions;
 using MiyakoCarryService.Client.Mgrs;
@@ -30,13 +36,13 @@ namespace MiyakoCarryService.Client.C2Sain
     /// <summary>The Unity side of the near-miss rule; see the file header. Main thread only.</summary>
     internal static class NearMissWatch
     {
-        /// <summary>A fire port farther than this (m) from its owner is taken to be stale and not used.</summary>
-        private const float FIRE_PORT_MAX_OFFSET = 3f;
-
         private static readonly NearMissLog _log = new();
 
-        /// <summary>The squads a near miss of the current bullet must call to its shooter; cleared after each bullet.</summary>
-        private static readonly List<McsAILeadPlayer> _calls = new();
+        /// <summary>When each squad last added or was called to each shooter (the 0.5 s limit, Core/NearMiss.cs).</summary>
+        private static readonly NearMissCalls _enemyCalls = new();
+
+        /// <summary>The squads whose carry bots the current bullet passed near; cleared for each bullet.</summary>
+        private static readonly List<SquadNear> _squads = new();
 
         private static McsMgr McsMgr => field ??= MgrAccessor.Get<McsMgr>();
 
@@ -49,21 +55,36 @@ namespace MiyakoCarryService.Client.C2Sain
             public McsAILeadPlayer Lead;
         }
 
+        /// <summary>One squad the current bullet passed a carry bot of, as the enemy rule reads it.</summary>
+        private struct SquadNear
+        {
+            public McsAILeadPlayer Lead;
+
+            /// <summary>The group of one of those bots that does not count the shooter as an enemy; null when each one counts it.</summary>
+            public BotsGroup Lacking;
+
+            /// <summary>The group of one of those bots counts the shooter as an enemy.</summary>
+            public bool Counts;
+        }
+
         /// <summary>
         /// Applies the near-miss rule to one bullet (see the file header). Side effects: marks carry bots shot at, adds the shooter
-        /// to their groups, calls the squads to it, marks it hostile, and writes the log line.
+        /// to a squad's group and calls the squad to it, marks it hostile, and writes the log line.
         /// </summary>
         /// <param name="shooter">Who fired it; not a squad member.</param>
-        /// <param name="hitPoint">Where it hit.</param>
-        public static void Handle(IPlayer shooter, Vector3 hitPoint)
+        /// <param name="shot">The bullet at its hit point.</param>
+        public static void Handle(IPlayer shooter, Shot shot)
         {
-            var from = FireFrom(shooter);
-            var path = FollowWatch.ToV3(from);
-            var hit = FollowWatch.ToV3(hitPoint);
+            _squads.Clear();
+            if (!NearMiss.TryPathStart(FollowWatch.ToV3(shot.MasterOrigin), FollowWatch.ToV3(shot.StartPosition),
+                    FollowWatch.ToV3(shooter.Position), out var path))
+            {
+                return;
+            }
+            var hit = FollowWatch.ToV3(shot.HitPoint);
             var now = Time.time;
             var aimId = AimOf(shooter);
             var nearest = new Nearest { Metres = float.PositiveInfinity };
-            _calls.Clear();
 
             foreach (var mcsBotPlayer in McsMgr.GetAllAliveMcsBotPlayer())
             {
@@ -88,16 +109,12 @@ namespace MiyakoCarryService.Client.C2Sain
                     }
                 }
 
-                if (!Tools.TryMakeRoomForEnemy(mcsBotPlayer.BotsGroup))
-                {
-                    continue;
-                }
-                mcsBotPlayer.BotsGroup.AddEnemy(shooter, EBotEnemyCause.callForHelp1);
+                var group = mcsBotPlayer.BotsGroup;
                 var mcsLeadPlayer = McsMgr.GetMcsLeadPlayerByMcsBotPlayerId(mcsBotPlayer.ProfileId);
                 var mcsAILeadPlayer = mcsLeadPlayer != null ? McsMgr.GetMcsAILeadPlayerByMcsLeadPlayerId(mcsLeadPlayer.ProfileId) : null;
-                if (mcsAILeadPlayer != null && !_calls.Contains(mcsAILeadPlayer))
+                if (group != null && mcsAILeadPlayer != null)
                 {
-                    _calls.Add(mcsAILeadPlayer);
+                    NoteSquad(mcsAILeadPlayer, group, shooter);
                 }
             }
 
@@ -123,15 +140,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
             }
 
-            if (_calls.Count > 0 && shooter is Player shooterPlayer)
-            {
-                // MCS's call: once per squad for this bullet (upstream made the same call once per bot near it).
-                foreach (var mcsAILeadPlayer in _calls)
-                {
-                    mcsAILeadPlayer.CalcGoalEnemy(shooterPlayer);
-                }
-            }
-            _calls.Clear();
+            EngageShooter(shooter, aimId, now);
 
             if (nearest.Found && ForkConfig.DebugLog?.Value == true && _log.Due(shooter.ProfileId, now))
             {
@@ -141,38 +150,70 @@ namespace MiyakoCarryService.Client.C2Sain
             }
         }
 
-        /// <summary>Forgets the log's rate limit. Called at raid end.</summary>
+        /// <summary>Forgets the rate limits. Called at raid end.</summary>
         public static void Clear()
         {
             _log.Clear();
-            _calls.Clear();
+            _enemyCalls.Clear();
+            _squads.Clear();
+        }
+
+        /// <summary>Records that the current bullet passed a bot of this squad, and whether that bot's group counts the shooter.</summary>
+        /// <param name="lead">The bot's squad.</param>
+        /// <param name="group">The bot's group; its enemy list is read (BotsGroup.IsEnemy changes nothing).</param>
+        /// <param name="shooter">Who fired.</param>
+        private static void NoteSquad(McsAILeadPlayer lead, BotsGroup group, IPlayer shooter)
+        {
+            var index = 0;
+            while (index < _squads.Count && _squads[index].Lead != lead)
+            {
+                index++;
+            }
+            if (index == _squads.Count)
+            {
+                _squads.Add(new SquadNear { Lead = lead });
+            }
+            var squad = _squads[index];
+            if (group.IsEnemy(shooter))
+            {
+                squad.Counts = true;
+            }
+            else if (squad.Lacking == null)
+            {
+                squad.Lacking = group;
+            }
+            _squads[index] = squad;
         }
 
         /// <summary>
-        /// Where a bullet is taken to have been fired from: the shooter's weapon's fire port when one can be read and it lies near
-        /// them, else their position + 1.4 m (Core/NearMiss.SHOOTER_HEIGHT). A shot is judged when it hits, so a long shot's start
-        /// is where the shooter's weapon is by then.
+        /// For each squad with a bot the current bullet passed (fork v20 addendum I1 and I4, Core/NearMiss.cs Respond): adds the
+        /// shooter to one of those bots' groups that lacks it, when the shooter aims at the squad (AddEnemyPatch hands it, and its
+        /// group, on to every squad group), and calls the squad to it (CalcGoalEnemy) when it aims at the squad or is an enemy
+        /// already; both at most once per squad and shooter every 0.5 s. Otherwise changes nothing: no enemy is added, and none is
+        /// evicted to make room. Clears the squad list.
         /// </summary>
-        private static Vector3 FireFrom(IPlayer shooter)
+        /// <param name="shooter">Who fired.</param>
+        /// <param name="aimId">The shooter's goal enemy's profile id, or null.</param>
+        /// <param name="now">Game time in seconds.</param>
+        private static void EngageShooter(IPlayer shooter, string aimId, float now)
         {
-            var position = shooter.Position;
-            try
+            foreach (var squad in _squads)
             {
-                var port = shooter.PlayerBones?.Fireport;
-                if (port != null && port.Original != null)
+                var response = NearMiss.Respond(AimsAt(squad.Lead, aimId), squad.Lacking != null, squad.Counts);
+                if (!response.Any || !_enemyCalls.Due(squad.Lead.McsLeadPlayer?.ProfileId, shooter.ProfileId, now))
                 {
-                    var at = port.position;
-                    if ((at - position).sqrMagnitude <= FIRE_PORT_MAX_OFFSET * FIRE_PORT_MAX_OFFSET)
-                    {
-                        return at;
-                    }
+                    continue;
+                }
+                if (response.Add && Tools.TryMakeRoomForEnemy(squad.Lacking))
+                {
+                    squad.Lacking.AddEnemy(shooter, EBotEnemyCause.callForHelp1);
+                }
+                if (response.Call && shooter is Player shooterPlayer)
+                {
+                    squad.Lead.CalcGoalEnemy(shooterPlayer);
                 }
             }
-            catch (System.Exception)
-            {
-                // A weapon being swapped or destroyed; the position serves.
-            }
-            return position + Vector3.up * NearMiss.SHOOTER_HEIGHT;
+            _squads.Clear();
         }
 
         /// <summary>The profile id of the shooter's game goal enemy, or null (a human shooter, or a bot with none).</summary>

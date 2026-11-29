@@ -2,9 +2,9 @@
 // squad's target.
 //
 // C2Sain/EngageTactics.cs calls FlankTurn.Update on every SAIN decision of an Aggressive bot (about ten times a second per bot),
-// with the squad's Aggressive bots in profile-id order, and asks FlankRules which bot may plan a leg and whether a running leg is
-// still against the target. One FlankTurn per squad, held in C2Sain/SquadCombat.cs. Unity-free so the logic harness
-// (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
+// with the squad's Aggressive bots in profile-id order, and asks FlankRules which bot may plan a leg, why a running leg must end,
+// and (fork v20) whether a wounded holder hands its turn on. One FlankTurn per squad, held in C2Sain/SquadCombat.cs. Unity-free so
+// the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
 //
 // Why (PLAN-BUILD-19.md): build 17 gave the base of fire to the first Aggressive bot and made every other one a flanker, each
 // planning against its own enemy. In the build 16 Factory raid of 2026-11-24 two bots walked 15 flank legs against about six
@@ -37,8 +37,9 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
     /// <summary>
     /// Whose turn it is to flank in one squad. A running leg owns the turn; when it ends, or the holder has idled for
-    /// <see cref="FlankTurnSettings.IdleSeconds"/>, or the holder could find no route (<see cref="Pass"/>), the turn passes to the next
-    /// bot in profile-id order. A holder that is gone (dead, or no longer Aggressive) hands it to the next id. Main thread only.
+    /// <see cref="FlankTurnSettings.IdleSeconds"/>, or the holder could find no route or (fork v20) is wounded (<see cref="Pass"/>),
+    /// the turn passes to the next bot in profile-id order. A holder that is gone (dead, or no longer Aggressive) hands it to the
+    /// next id. Main thread only.
     /// </summary>
     public sealed class FlankTurn
     {
@@ -48,7 +49,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>The profile id of the bot whose turn it is, or null with no Aggressive bot.</summary>
         public string Holder { get; private set; }
 
-        /// <summary>Ends the holder's turn at the next update (it could not plan a leg).</summary>
+        /// <summary>Ends the holder's turn at the next update (it could not plan a leg, or it is wounded).</summary>
         public void Pass()
         {
             _spent = true;
@@ -142,7 +143,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>
         /// Whether a bot may plan a flank leg now: it is the flanker, no other bot is walking a leg, it is not holding a Defend Me
-        /// spot, and, with the shared target on, its enemy is the squad's target.
+        /// spot, it is not wounded (fork v20), and, with the shared target on, its enemy is the squad's target.
         /// </summary>
         /// <param name="isFlanker">What <see cref="IsFlanker"/> returned.</param>
         /// <param name="anyOtherFlanking">Another Aggressive bot is walking a leg.</param>
@@ -150,13 +151,51 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <param name="focusOn">The "Combat: fight as one" setting.</param>
         /// <param name="targetId">The squad's target, or null.</param>
         /// <param name="enemyId">The bot's enemy, or null.</param>
-        public static bool MayPlan(bool isFlanker, bool anyOtherFlanking, bool defendHeld, bool focusOn, string targetId, string enemyId)
+        /// <param name="wounded">Fork v20 (addendum I5): the bot is too hurt to chase (SquadDecisionRules.IsWounded).</param>
+        public static bool MayPlan(bool isFlanker, bool anyOtherFlanking, bool defendHeld, bool focusOn, string targetId, string enemyId,
+            bool wounded = false)
         {
             if (!isFlanker || anyOtherFlanking || defendHeld)
             {
                 return false;
             }
+            // Fork v20: the build 20 review found a wounded Aggressive bot still sent on a flank, which is not a SAIN chase.
+            if (wounded)
+            {
+                return false;
+            }
             return !focusOn || (targetId != null && targetId == enemyId);
+        }
+
+        /// <summary>
+        /// Why a running leg must end for a reason the leg itself does not test (EngageOrder.UpdateFlank tests the rest), or None:
+        /// a recall's no-flank grace is running, the Defend Me hold applies to the bot, the bot is wounded (fork v20), or the squad
+        /// has moved to another target. The first that applies, in that order, is the logged reason.
+        /// </summary>
+        /// <param name="graceRunning">A recall just ended and its no-chase time runs.</param>
+        /// <param name="held">The bot is under the Defend Me hold.</param>
+        /// <param name="wounded">The bot is too hurt to chase (SquadDecisionRules.IsWounded).</param>
+        /// <param name="focusOn">The "Combat: fight as one" setting.</param>
+        /// <param name="targetId">The squad's target now, or null.</param>
+        /// <param name="legEnemyId">The enemy the leg was planned against, or null.</param>
+        public static FlankEnd DropReason(bool graceRunning, bool held, bool wounded, bool focusOn, string targetId, string legEnemyId)
+        {
+            return graceRunning ? FlankEnd.Recall
+                : held ? FlankEnd.Hold
+                : wounded ? FlankEnd.Wounded
+                : !LegStillOnTarget(focusOn, targetId, legEnemyId) ? FlankEnd.Target
+                : FlankEnd.None;
+        }
+
+        /// <summary>
+        /// Fork v20 (addendum I5): whether a bot hands its flank turn on at once instead of idling the turn away: it holds the turn
+        /// (it is the flanker) and is wounded. A wounded bot that does not hold the turn must not end the holder's.
+        /// </summary>
+        /// <param name="isFlanker">What <see cref="IsFlanker"/> returned.</param>
+        /// <param name="wounded">The bot is too hurt to chase (SquadDecisionRules.IsWounded).</param>
+        public static bool HandsOnTurn(bool isFlanker, bool wounded)
+        {
+            return isFlanker && wounded;
         }
 
         /// <summary>

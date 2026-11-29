@@ -185,8 +185,9 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         }
 
         /// <summary>
-        /// Fork v20: whether a badly hurt bot gives up its chases for cover (Core/SquadRadius.cs SquadDecisionRules.IsWounded). Every
-        /// stance but Hyper-aggressive, the user's reckless stance; the new Passive has no chases anyway.
+        /// Fork v20: whether a badly hurt bot gives up its chases for cover and its flank legs (Core/SquadRadius.cs
+        /// SquadDecisionRules.IsWounded). Every stance but Hyper-aggressive, the user's reckless stance; the new Passive has no
+        /// chases anyway.
         /// </summary>
         public static bool RetreatsWhenWounded(CarryStance stance)
         {
@@ -262,17 +263,40 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         BotShotAt,
         PlayerShotAt,
         PlayerFired,
+
+        /// <summary>
+        /// Fork v20 (addendum I2): a bullet aimed at the squad passed near the player, who was not hit. Appended at the end, so
+        /// the earlier values keep their places.
+        /// </summary>
+        PlayerNearMiss,
     }
 
     /// <summary>
     /// One squad's Reactive hold-fire state (the v11 "PassiveGate", renamed in fork v18 with the stance; its rules did not
-    /// change). The squad holds fire until a carry bot or the player is shot at, or (with ReactiveEngagesWhenPlayerShoots)
-    /// the player fires at an enemy. It is then released until the squad leaves combat, and holds fire again after that.
+    /// change). The squad holds fire until a carry bot or the player is shot at (since the fork v20 addendum, I2, a bullet from
+    /// a shooter aiming at the squad that passes near the player counts too), or (with ReactiveEngagesWhenPlayerShoots) the
+    /// player fires at an enemy. It is then released until the squad leaves combat, and holds fire again after that.
     /// Tracked whatever the stance, so a switch to Reactive mid-fight keeps fighting a fight that already provoked it. Not
     /// thread-safe; main thread only.
     /// </summary>
     public sealed class ReactiveGate
     {
+        /// <summary>
+        /// The words a release is logged with ("reactive: squad of ... released to fight (...)"; the log tools count releases by
+        /// them, so reword none). The near miss's words are new in the fork v20 addendum (I2).
+        /// </summary>
+        /// <param name="cause">What released the squad.</param>
+        public static string CauseText(ReactiveCause cause)
+        {
+            return cause switch
+            {
+                ReactiveCause.BotShotAt => "a carry bot was shot at",
+                ReactiveCause.PlayerShotAt => "you were hit",
+                ReactiveCause.PlayerNearMiss => "a shot passed near you",
+                _ => "you fired at an enemy",
+            };
+        }
+
         /// <summary>True while the squad is released to fight.</summary>
         public bool Released { get; private set; }
 
@@ -287,10 +311,14 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <param name="playerShotAt">True when the player was hit just now.</param>
         /// <param name="playerFired">True when the player fired at an enemy just now.</param>
         /// <param name="settings">Tunables; read on every call.</param>
-        public ReactiveEvent Update(bool inCombat, bool botShotAt, bool playerShotAt, bool playerFired, StanceSettings settings)
+        /// <param name="playerNearMissed">Fork v20: a bullet aimed at the squad passed near the player just now. A hit given by
+        /// <paramref name="playerShotAt"/> in the same call is named first.</param>
+        public ReactiveEvent Update(bool inCombat, bool botShotAt, bool playerShotAt, bool playerFired, StanceSettings settings,
+            bool playerNearMissed = false)
         {
             var cause = botShotAt ? ReactiveCause.BotShotAt
                 : playerShotAt ? ReactiveCause.PlayerShotAt
+                : playerNearMissed ? ReactiveCause.PlayerNearMiss
                 : playerFired && settings.ReactiveEngagesWhenPlayerShoots ? ReactiveCause.PlayerFired
                 : ReactiveCause.None;
             if (!Released)

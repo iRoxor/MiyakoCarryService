@@ -1070,6 +1070,11 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    2026-11-28 from the first build 19 raid and the user's go the same day). Doorway behaviour is build 21 (PLAN-BUILD-21.md)
         ///    and is only measured here (H). Following, guard plans, hearing, markers, recalls, Defend Me help calls and group contacts
         ///    and the shared target's class rules are unchanged.
+        ///    Revised before release (2026-11-29, the addendum at the end of PLAN-BUILD-20.md): the review of the first v20 build
+        ///    (commit f2f97a27, DLL 1727f769...) found five gaps, most of them listed by the session that built it. That DLL was
+        ///    staged and never installed, so no record carries it: ForkVersion stays 20, SETTINGS_VERSION stays 18 and the revised
+        ///    build is the only v20. The user chose to fix them first ("Yes, fix first"). B, F and everything below describe the
+        ///    revised build; I1-I6 say what changed from the first one.
         ///    The user's request (2026-11-28): "Can you analyze the Labs raid that just completed? I don't mind the results, but I want
         ///    a second eye on it just to make sure the systems are working properly." After the findings: "Go ahead and plan one after
         ///    the other." (this build, then build 21).
@@ -1099,10 +1104,12 @@ namespace MiyakoCarryService.Client.C2Sain
         ///       upstream meant). AddEnemyPatch hands enemies to living members' groups only (the dead bot's group was the squad's own
         ///       shared group, so this changes nothing in practice). McsAILeadPlayer's two walks already skip dead bots.
         ///    B. PlayHitEffectPatch is a read-only prefix (C2Sain/NearMissWatch.cs): once per hit point and frame, a bullet is near a
-        ///       person when its path (shooter's fire port, else position + 1.4 m, to the hit point) passes within 2.5 m of their chest
-        ///       (position + 1.2 m). For a carry bot it passes, whoever it was aimed at: LastShotAtTime, near-miss suppression, the
-        ///       shooter added to the bot's group, and CalcGoalEnemy. The shooter is marked hostile (ShotNearBot, or ShotNearPlayer
-        ///       for the player; v19's "shot at you" class) only when its game goal enemy is that squad's player or one of its bots.
+        ///       person when its path (from where this flight began, Shot.StartPosition: the muzzle or a ricochet's bounce point, to
+        ///       the hit point) passes within 2.5 m of their chest (position + 1.2 m); a shot whose root started more than 5 m from
+        ///       its shooter is skipped (I3). For a carry bot it passes, whoever it was aimed at: LastShotAtTime and near-miss
+        ///       suppression. Its shooter is added to the bot's group and the squad called to it (CalcGoalEnemy) as I1 and I4 allow.
+        ///       The shooter is marked hostile (ShotNearBot, or ShotNearPlayer for the player; v19's "shot at you" class) only when
+        ///       its game goal enemy is that squad's player or one of its bots; such a mark on the player releases Reactive (I2).
         ///    C. No shot through the squad: C1, a postfix on both overloads of SAIN's CheckFriendlyFireStatus runs SAIN's own cast for
         ///       a carry bot whose SAIN squad is one or none; C2, in both of the fork's shot gates, for every carry bot and stance, a
         ///       line from its fire port to the aim point (the enemy's ribcage, or position + 1.2 m; a manual shot's target) carried
@@ -1114,40 +1121,57 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    F. A bot below "Combat: wounded bots stop chasing below" (WoundedShare, default 50% of all body parts together; 0 = off),
         ///       Hyper-aggressive excepted, replaces every chase: combat chases become SeekCover (vetoed to None beyond the fight radius
         ///       like any cover move), squad chases None; after the Defend hold, before the radius. Its chases never start the leash's
-        ///       timer. Reason "wounded (N%)". SETTINGS_VERSION 18 (no default moved).
+        ///       timer. Reason "wounded (N%)". It gets no flank leg either (I5). SETTINGS_VERSION 18 (no default moved).
         ///    G. Every fork log line that names a carry bot gives it "#" and the last 4 characters of its profile id when another carry
         ///       bot in the raid shares its nickname (Core/BotNames.cs, ForkLog.BotName); voice lines and subtitles are unchanged.
         ///    H. Measurement only: C2Sain/DoorWatch.cs, twice a second with the diagnostic log on, a zone per door near a carry bot
         ///       (the door link's closed side points; threshold 1 m deep, the opening + 0.3 m each side; funnels 1-3 m, + 0.6 m), and
         ///       "doorway:" lines for 2 or more bots in one zone for 2 s and for a bot still (under 0.3 m/s) in a threshold for 3 s.
         ///       Archways with no door object are not covered.
+        ///    Addendum, revised before release (rules in Core/NearMiss.cs, SquadFocus.cs, Stance.cs and FlankTurn.cs):
+        ///    I1. A stray round never makes an enemy. The first build added every shooter whose bullet passed a bot to that bot's
+        ///        group and called the squad to it, and AddEnemyPatch spread the shooter's whole group to every squad group: in a Scav
+        ///        raid a friendly scav firing at a PMC past a bot turned the squad on the scavs. Now AddEnemy only for a shooter that
+        ///        aims at the squad and that the group does not count as an enemy (BotsGroup.IsEnemy: it compares ids in Enemies and
+        ///        changes nothing, read with cecil 2026-11-29); CalcGoalEnemy only when it aims at the squad or a near bot's group
+        ///        counts it; otherwise neither, and no enemy is evicted to make room. MCS's rule for scav targets in Scav raids
+        ///        (PlayerDataMgr), applied to every shooter. LastShotAtTime and the suppression still count every bot passed.
+        ///    I2. Reactive releases on a near miss on the player, which B3 promised: the player counts as shot at when MCS's record
+        ///        of their attacker (hits only) or the squad's attack record (a hit, or a near miss aimed at the squad, from any
+        ///        enemy) falls within the 1.5 s window. A near miss logs "a shot passed near you"; a hit keeps "you were hit".
+        ///    I3. Explosions are not near misses. A grenade's fragments are shots fired from the blast under the thrower's profile id
+        ///        with FragmentIndex 0 (ExplosionSharedMethods.Explosion and SpawnRandomFragments, read with cecil 2026-11-29), and
+        ///        the first build drew each from the thrower. A shot whose Shot.MasterOrigin (where the root shot started; ricochets
+        ///        and bullet fragments copy it) is more than 5 m from the shooter is skipped; 5 m is a judgment, not a measurement.
+        ///        The path starts at Shot.StartPosition, so a ricochet's last leg is the line it flew (the first build used the fire
+        ///        port or position + 1.4 m).
+        ///    I4. Per squad and shooter, the AddEnemy and the call run at most once every 0.5 s (a ten-round burst made ten of each).
+        ///        MarkHostile, LastShotAtTime and the suppression still count every bullet.
+        ///    I5. A wounded Aggressive bot does not flank: no leg is planned for it, a running one ends as "Wounded", and a wounded
+        ///        turn holder hands the turn on at once (the first build's wounded bots could still be sent on a flank, which is not a
+        ///        SAIN chase). Hyper-aggressive is exempt; 0 turns it off. The setting's description no longer says otherwise.
+        ///    I6. Falsifier B's count is a lower bound (below).
         ///    Beyond the plan, found while building (the bot behavior session should look at them):
         ///    - SAIN's second CheckFriendlyFireStatus overload is (target, fire port, direction, bot), not (origin, target, ...) as the
         ///      plan names it; the cast starts at the fire port, as SAIN's own code does.
         ///    - The friendly line's far end is flat (a body beyond the 2 m extension is ignored, so 2.1 m behind the target is clear);
         ///      its muzzle end is round (a body within 0.45 m of the muzzle blocks).
-        ///    - A bullet's CalcGoalEnemy call is made once per squad, not once per carry bot near it (the same effect).
-        ///    - A near miss reads the shooter's fire port only within 3 m of the shooter (a weapon being swapped or destroyed gives a
-        ///      stale transform), else takes their position + 1.4 m.
         ///    - A door zone counts a bot only within 1.5 m above or below the opening, so other floors stay out.
         ///    - The shared-doorway line lists each bot's layer/logic separated by "; " in the order of the names.
         ///    - E covers SAIN's own Freeze decision as well as the Freeze the hold gives (the plan's falsifier E names SAIN's Freeze).
         ///    - McsBaseLayer's "reach:" lines name bots through BotName too, and carry bots are registered when their profiles load.
         ///    Seen, not changed:
-        ///    - A bullet that passes only the player (no carry bot within 2.5 m) marks its shooter (hostile, "shot at you") but does
-        ///      not count the player as shot at: it does not start a fight or release Reactive by itself (B3 gives the player only the
-        ///      hostility mark).
-        ///    - A stray round from a shooter aiming outside the squad still makes the bots near it add that shooter as an enemy and
-        ///      pass it to the squad (upstream's intent, now live): in a Scav raid a Scav's stray round could turn the bots on it.
-        ///    - Grenade fragments reach PlayHitEffect too: their near-miss path is drawn from the thrower to the fragment's hit point,
-        ///      not from the blast (the bullet's MasterOrigin holds that).
-        ///    - Every near-miss bullet makes MCS's squad call (CalcGoalEnemy) with no 0.25 s debounce like the hit handler's, so heavy
-        ///      fire passing the squad hands the shooter's position over once per bullet.
-        ///    - A wounded Aggressive bot may still be given a flank leg (EngageTactics does not read health).
+        ///    - A bullet passing only the player (no carry bot within 2.5 m) from a shooter aiming at the squad marks it and releases
+        ///      Reactive but starts no fight: unless a bot engages within the 1.5 s window, the squad holds fire again, logged
+        ///      "holding fire again (combat over)" although no fight began.
+        ///    - A stray round still counts a bot it passes as shot at (LastShotAtTime), so it can start the squad's combat and release
+        ///      Reactive ("a carry bot was shot at"); it adds no enemy (I1).
         ///    - McsMgr.UpdateMcsBotPlayerConfig still applies config changes to dead bots (intents and a voice line), which neither
         ///      reaches the lead nor hands out enemies.
         ///    Diagnostics (diagnostic log; tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py):
         ///    - "passive: <enemy> is hostile: shot near bot|shot near you" now appears.
+        ///    - "reactive: squad of <player> released to fight (a shot passed near you)" for a near miss on the player (I2), and
+        ///      "flank leg ended: Wounded" (I5).
         ///    - "near miss: <enemy> -> <bot|you>, <d> m from its path (aiming at <you|name|nobody>)", at most once per shooter per 10 s.
         ///    - "friendly fire: <bot> held fire, <name|you> in the line <d> m out (<layer>, <decision>)", at most once per bot per 2 s.
         ///    - "wounded (N%)" as the veto reason on "brain:" lines.
@@ -1156,7 +1180,8 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    - "doorway: <bot> and <bot> in one doorway for <S> s (<layer>/<logic>; <layer>/<logic>)" and "doorway: <bot> stood in a
         ///      doorway for <S> s (<layer>/<logic>, <post kind|no post>)", each when the run ends.
         ///    Records: no log line removed or repurposed. A carry bot's name field gains the "#xxxx" suffix only for shared nicknames.
-        ///    The "near miss" and "shot near" lines now mean a bullet path within 2.5 m (v18-v19 defined a 30 m test that never ran).
+        ///    The "near miss" and "shot near" lines now mean a bullet path within 2.5 m (v18-v19 defined a 30 m test that never ran),
+        ///    from where that flight began, explosions excluded.
         ///    Pooling:
         ///    - Does NOT pool with v19 or earlier: hostility counts and the new Passive's engagements; target choice (reasons and
         ///      changes: the first class now works all raid, and near misses count); squad mode time and combat minutes (near misses now
@@ -1166,11 +1191,14 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    - POOLS with v19 UNRESTRICTED: following outside combat, guard plans and their timing, hearing, markers, recalls,
         ///      Defend Me help calls and group contacts.
         ///    - New measures: friendly hits from Raid Review (history: 29 hits in 23 raids) and the doorway runs (H).
+        ///    - The addendum adds no pooling boundary: the first v20 build never ran.
         ///    Falsifiers (written before any v20 raid; Raid Review data = the copied database's ballistic, kills and positions tables):
         ///    - A: an enemy hitting the player, not hostile before, with no "hostile: hit you" line for it, at any time in the raid.
         ///    - B: a raid with enemy rounds passing within 2.5 m of the player or a bot (the segment from the shooter to the hit point)
         ///      and no "shot near" line; more than 6 "shot near" marks per minute of combat (the test is too loose; the tool counts
-        ///      the "near miss:" lines whose shooter aims at the squad); a "shot near" line naming a shooter aiming outside the squad.
+        ///      the "near miss:" lines whose shooter aims at the squad. That count is a lower bound, since the line is written at
+        ///      most once per shooter every 10 s and one shooter alone can never pass 6 a minute: a count above 6 shows a loose
+        ///      test, a count below it does not show a tight one); a "shot near" line naming a shooter aiming outside the squad.
         ///    - C: any friendly kill by a carry bot; more than one friendly hit by carry bots in one raid; more than 10
         ///      "friendly fire: held fire" lines per minute of combat (too shy); the user seeing bots fail to shoot when the line was clear.
         ///    - D: a bot killed by an enemy it knew within 10 m while it fought another target (build 19's falsifier, which must now hold).
@@ -1181,9 +1209,9 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    Errors: any exception naming FriendlyLine, NearMiss, DoorZones, DoorWatch, PlayHitEffectPatch, the friendly-fire postfix
         ///    (SainFriendlyFirePatches) or the lead's hit handler (GameLoop).
         ///    Gates that cannot see the game (what the harness does not reach): the Harmony prefix on PlayHitEffect and both
-        ///    friendly-fire postfixes applying, the fire ports and bones read, SAIN's squad list, SAIN obeying the changed decisions,
-        ///    the hit handler running, and the door links (mcs_fork_patch_targets.py checks the targets exist); TEST-BUILD-20.md
-        ///    lists what to watch for.
+        ///    friendly-fire postfixes applying, the fire ports and bones read, the shots' origins, the groups' enemy lists, SAIN's
+        ///    squad list, SAIN obeying the changed decisions, the hit handler running, and the door links (mcs_fork_patch_targets.py
+        ///    checks the targets exist); TEST-BUILD-20.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v20).
         /// </summary>
         public const int ForkVersion = 20;

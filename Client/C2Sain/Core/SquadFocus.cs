@@ -463,7 +463,8 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
     /// <summary>
     /// When each enemy last attacked one squad: shot at the player (a hit or a near miss), hit a carry bot, and hit which bot.
-    /// Fork v18's HostileSet remembers only that an enemy attacked, once; the target choice needs when. Filled through
+    /// Fork v18's HostileSet remembers only that an enemy attacked, once; the target choice needs when, and since the fork v20
+    /// addendum (I2) the Reactive gate asks when any enemy last hit the player or shot near them. Filled through
     /// TeamModes.MarkHostile in every stance. Cleared with the squad's entry at raid end. Main thread only.
     /// </summary>
     public sealed class AttackLog
@@ -471,6 +472,8 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         private readonly Dictionary<string, float> _shotAtYou = new();
         private readonly Dictionary<string, float> _hitBot = new();
         private readonly Dictionary<string, float> _hitBotByVictim = new();
+        private float _lastHitYou = float.NegativeInfinity;
+        private float _lastNearYou = float.NegativeInfinity;
 
         /// <summary>Records one attack. A bullet near a bot is not a hit and is not recorded.</summary>
         /// <param name="enemyId">The attacker's profile id; null or empty records nothing.</param>
@@ -488,6 +491,14 @@ namespace MiyakoCarryService.Client.C2Sain.Core
                 case HostileCause.HitPlayer:
                 case HostileCause.ShotNearPlayer:
                     _shotAtYou[enemyId] = now;
+                    if (cause == HostileCause.HitPlayer)
+                    {
+                        _lastHitYou = now;
+                    }
+                    else
+                    {
+                        _lastNearYou = now;
+                    }
                     break;
                 case HostileCause.HitBot:
                     _hitBot[enemyId] = now;
@@ -497,6 +508,22 @@ namespace MiyakoCarryService.Client.C2Sain.Core
                     }
                     break;
             }
+        }
+
+        /// <summary>
+        /// Fork v20 (PLAN-BUILD-20.md addendum I2): whether, within the last <paramref name="window"/> seconds (exactly at it
+        /// counts), any enemy hit the player, and whether any enemy's bullet passed near them. A near miss is recorded only when its
+        /// shooter aimed at the squad (C2Sain/NearMissWatch.cs). TeamModes asks for the Reactive gate: MCS's own record of the
+        /// player's attacker is set by hits only, so before the addendum a near miss never released the squad.
+        /// </summary>
+        /// <param name="now">Game time in seconds.</param>
+        /// <param name="window">Seconds that count as just now.</param>
+        /// <param name="hit">Some enemy hit the player within the window.</param>
+        /// <param name="nearMiss">Some enemy's bullet passed near the player within the window.</param>
+        public void ShotAtYouWithin(float now, float window, out bool hit, out bool nearMiss)
+        {
+            hit = now - _lastHitYou <= window;
+            nearMiss = now - _lastNearYou <= window;
         }
 
         /// <summary>Seconds since this enemy hit the player or shot near them; infinity when it never did.</summary>
@@ -523,6 +550,8 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             _shotAtYou.Clear();
             _hitBot.Clear();
             _hitBotByVictim.Clear();
+            _lastHitYou = float.NegativeInfinity;
+            _lastNearYou = float.NegativeInfinity;
         }
 
         /// <summary>Seconds since the time recorded under a key, or infinity.</summary>

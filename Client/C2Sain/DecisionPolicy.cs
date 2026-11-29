@@ -26,7 +26,8 @@
 //   4. Hold Position, in every stance: decisions that move the bot are replaced by StandAndShoot
 //      (enemy visible) or Freeze (stay and listen).
 //   5. Aggressive and Hyper-aggressive run their tactics (EngageTactics.Apply: flank legs,
-//      covering fire, or the rush).
+//      covering fire, or the rush). Since fork v20 a wounded bot (rule 8's test) gets no flank
+//      leg, drops one it is walking and hands its turn on.
 //   6. Passive, Reactive and Defensive: an enemy the bot never saw itself (heard, or reported by a
 //      squadmate or the player) may not be chased.
 //   7. The chase leash (ChaseLeash), per stance: Reactive and Defensive 3-5 s per chase, cut at once
@@ -164,7 +165,11 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             else
             {
-                if (EngageTactics.Apply(bot, botOwner, data, ref solo, ref squad, enemy, now, out var tacticsReason))
+                // Fork v20 (rules 5 and 8): a wounded bot's chase becomes cover, and it is not sent on a flank (addendum I5).
+                var healthShare = HealthShare(botOwner);
+                var woundedBelow = WoundedBelow();
+                var wounded = SquadDecisionRules.IsWounded(healthShare, woundedBelow, stance);
+                if (EngageTactics.Apply(bot, botOwner, data, ref solo, ref squad, enemy, now, wounded, out var tacticsReason))
                 {
                     reason = tacticsReason ?? reason;
                     soloChase = solo is ECombatDecision.RushEnemy or ECombatDecision.Search or ECombatDecision.MoveToEngage;
@@ -180,10 +185,6 @@ namespace MiyakoCarryService.Client.C2Sain
                 var radius = EngageTactics.FightRadius(stance);
                 var lastKnown = enemy?.KnownPlaces?.LastKnownPosition;
                 var beyondRadius = lastKnown.HasValue && lead != null && RadiusRules.Beyond(Vector3.Distance(lastKnown.Value, lead.Position), radius);
-                // Fork v20 (rule 8): a wounded bot's chase becomes cover.
-                var healthShare = HealthShare(botOwner);
-                var woundedBelow = (ForkConfig.WoundedShare?.Value ?? 50) / 100f;
-                var wounded = SquadDecisionRules.IsWounded(healthShare, woundedBelow, stance);
                 // A chase that is vetoed outright (heard only, held at a Defend spot, ending beyond the radius, or a wounded bot's) must
                 // not start the leash's timer.
                 var leashVeto = fork.Leash.ShouldVeto(now, isChase && !heardOnly && !held && !beyondRadius && !wounded, SainBridge.CountKnownEnemies(bot), distance, leashSettings);
@@ -325,6 +326,23 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>True once a fault reading a bot's health was logged (the first only).</summary>
         private static bool _loggedHealthFault;
+
+        /// <summary>The "Combat: wounded bots stop chasing below" setting as a share of full health (default 0.5; 0 = off).</summary>
+        private static float WoundedBelow()
+        {
+            return (ForkConfig.WoundedShare?.Value ?? 50) / 100f;
+        }
+
+        /// <summary>
+        /// Fork v20: whether a carry bot is too hurt to chase or flank now (SquadDecisionRules.IsWounded with its health and the
+        /// "wounded bots stop chasing below" setting). EngageTactics.OnFlankLeg asks it outside SAIN's decisions.
+        /// </summary>
+        /// <param name="botOwner">The carry bot.</param>
+        /// <param name="stance">Its stance.</param>
+        internal static bool IsWounded(BotOwner botOwner, CarryStance stance)
+        {
+            return SquadDecisionRules.IsWounded(HealthShare(botOwner), WoundedBelow(), stance);
+        }
 
         /// <summary>
         /// Fork v20: a bot's health as a share of its maximum, all body parts together (the game's HealthController, Common: 440 of

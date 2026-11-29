@@ -29,8 +29,9 @@
 // own shifts to new spots (Core/DefendShuffle.cs, GuardPlanner.ShiftDefend).
 // Since fork v11 each squad also has a hold-fire gate (Core/Stance.cs, ReactiveGate; called PassiveGate before fork
 // v18), ticked with the machine and read by DecisionPolicy through IsReactiveReleased: a Reactive squad holds fire
-// until a carry bot or the player is shot at, or the player fires at an enemy (when the "Reactive: fight when you
-// shoot" setting is on), and is released until the squad leaves combat.
+// until a carry bot or the player is shot at (any near miss on a bot counts; on the player, since the fork v20 addendum,
+// one from a shooter aiming at the squad), or the player fires at an enemy (when the "Reactive: fight when you shoot"
+// setting is on), and is released until the squad leaves combat.
 // Since fork v18 each squad also has a set of hostile enemies (Core/HoldFire.cs, HostileSet): the enemies that hit a
 // carry bot or the player, or (fork v20) whose bullets passed near either while they aimed at the squad. ApplyDamagePatch,
 // McsAILeadPlayer.MarkLeadAttacker and NearMissWatch (PlayHitEffectPatch) call MarkHostile in every stance; the new Passive
@@ -89,9 +90,9 @@ namespace MiyakoCarryService.Client.C2Sain
         private const float PLAYER_SHOT_WINDOW = 3f;
 
         /// <summary>
-        /// Fork v11: seconds a hit or near miss on a bot, a hit on the player, or the player firing at an
-        /// enemy counts as "just now" for the Reactive gate. Longer than the 0.2 s tick so no event falls
-        /// between two ticks.
+        /// Fork v11: seconds a hit or near miss on a bot, a hit on the player (since the fork v20 addendum a near miss on them
+        /// too), or the player firing at an enemy counts as "just now" for the Reactive gate. Longer than the 0.2 s tick so no
+        /// event falls between two ticks.
         /// </summary>
         private const float REACTIVE_EVENT_WINDOW = 1.5f;
 
@@ -1108,21 +1109,20 @@ namespace MiyakoCarryService.Client.C2Sain
                 botShotAt |= SainBridge.IsUnderFire(data, now, REACTIVE_EVENT_WINDOW);
                 anyReactive |= StanceRules.HoldsFireUntilReleased(EngageTactics.CurrentStance(data.Fork));
             }
-            var playerShotAt = lead.LastLeadAttackerPlayer != null && now - lead.LastLeadAttackerTime <= REACTIVE_EVENT_WINDOW;
+            // MCS's record of the player's attacker is set by hits only; the squad's attack record also holds near misses aimed at
+            // the squad (fork v20 addendum I2).
+            entry.Combat.Attacks.ShotAtYouWithin(now, REACTIVE_EVENT_WINDOW, out var recordedHit, out var playerNearMissed);
+            var playerShotAt = recordedHit
+                || (lead.LastLeadAttackerPlayer != null && now - lead.LastLeadAttackerTime <= REACTIVE_EVENT_WINDOW);
             var playerFired = now - lead.LastLeadEngageShotTime <= REACTIVE_EVENT_WINDOW;
             _stanceSettings.ReactiveEngagesWhenPlayerShoots = ForkConfig.PassiveEngagesWhenYouShoot?.Value ?? true;
 
-            var change = entry.Reactive.Update(inCombat, botShotAt, playerShotAt, playerFired, _stanceSettings);
+            var change = entry.Reactive.Update(inCombat, botShotAt, playerShotAt, playerFired, _stanceSettings, playerNearMissed);
             if (change == ReactiveEvent.None || !anyReactive || ForkConfig.DebugLog?.Value != true)
             {
                 return;
             }
-            var why = entry.Reactive.Cause switch
-            {
-                ReactiveCause.BotShotAt => "a carry bot was shot at",
-                ReactiveCause.PlayerShotAt => "you were hit",
-                _ => "you fired at an enemy",
-            };
+            var why = ReactiveGate.CauseText(entry.Reactive.Cause);
             McsLogger.LogInfo(change == ReactiveEvent.Released
                 ? $"[{ForkLog.Tag}] reactive: squad of {player.Profile?.Nickname} released to fight ({why})"
                 : $"[{ForkLog.Tag}] reactive: squad of {player.Profile?.Nickname} holding fire again (combat over)");

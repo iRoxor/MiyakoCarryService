@@ -65,7 +65,7 @@ namespace MiyakoCarryService.Client.C2Sain.Patches
                 if (ForkConfig.DebugLog?.Value == true && (!_logged.TryGetValue(botOwner.ProfileId, out var was) || was != stance))
                 {
                     _logged[botOwner.ProfileId] = stance;
-                    McsLogger.LogInfo($"[{ForkLog.Tag}] grenade: {botOwner.Profile?.Nickname} held a grenade throw ({stance} stance)");
+                    McsLogger.LogInfo($"[{ForkLog.Tag}] grenade: {ForkLog.BotName(botOwner)} held a grenade throw ({stance} stance)");
                 }
                 return false;
             }

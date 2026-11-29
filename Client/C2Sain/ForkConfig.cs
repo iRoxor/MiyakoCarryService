@@ -47,6 +47,7 @@ namespace MiyakoCarryService.Client.C2Sain
         public static ConfigEntry<float> AggressiveLeash;
         public static ConfigEntry<bool> SquadFocus;
         public static ConfigEntry<float> FightRadius;
+        public static ConfigEntry<int> WoundedShare;
         public static ConfigEntry<float> DefendHoldRadius;
         public static ConfigEntry<int> DefendHelpAt;
         public static ConfigEntry<int> DefendGroupAt;
@@ -152,6 +153,9 @@ namespace MiyakoCarryService.Client.C2Sain
             AggressiveLeash = Float(plugin, "AggressiveLeash", 40f, 20f, 300f);
             SquadFocus = Bool(plugin, "SquadFocus", true);
             FightRadius = Float(plugin, "FightRadius", 25f, 10f, 80f);
+            // Fork v20: a bot below this share of its health (percent) takes cover instead of chasing; 0 = off. Hyper-aggressive bots
+            // are exempt (Core/SquadRadius.cs, SquadDecisionRules). Default 50 is the plan's (PLAN-BUILD-20.md F); not measured.
+            WoundedShare = Int(plugin, "WoundedShare", 50, 0, 90);
             DefendHoldRadius = Float(plugin, "DefendHoldRadius", 8f, 3f, 20f);
             DefendHelpAt = Int(plugin, "DefendHelpAt", 2, 1, 6);
             DefendGroupAt = Int(plugin, "DefendGroupAt", 3, 2, 8);
@@ -211,7 +215,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// below Core.StanceMigration.PassiveSplitVersion (16): the move of a saved Passive to Reactive runs when the file's version
         /// is below that.
         /// </summary>
-        private const int SETTINGS_VERSION = 17;
+        private const int SETTINGS_VERSION = 18;
 
         /// <summary>
         /// BepInEx keeps the value already in the config file when a build changes a setting's default, so a new default
@@ -226,8 +230,11 @@ namespace MiyakoCarryService.Client.C2Sain
         /// belongs to a new stance and the v17 Passive is Reactive; a Passive saved at version 16 or later stays.
         /// Fork v19 (version 17): AggressiveLeash 100 to 40 (Core.StanceMigration.MigrateAggressiveLeash): the leash became the
         /// Aggressive fight radius, which the user confirmed at 40 m on 2026-11-24 after dying while their Aggressive bots fought
-        /// far away. Only a file that still holds exactly 100 moves. Side effect: writes the config file when it moves a value, and
-        /// records the version in the hidden SettingsVersion entry. Called at the end of <see cref="Bind"/>.
+        /// far away. Only a file that still holds exactly 100 moves.
+        /// Fork v20 (version 18): no default moved; the version marks the build that added WoundedShare, so a later change of its
+        /// default can tell a file that has never seen it from one that kept it.
+        /// Side effect: writes the config file when it moves a value, and records the version in the hidden SettingsVersion entry.
+        /// Called at the end of <see cref="Bind"/>.
         /// </summary>
         private static void MigrateDefaults()
         {

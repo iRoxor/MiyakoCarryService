@@ -163,7 +163,7 @@ namespace MiyakoCarryService.Client.C2Sain
             _support[helper.ProfileId] = new Support { PlanSerial = planSerial, Caller = callerId, Post = spot };
             if (spot == null && ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] defend: no support spot for {helper.Profile?.Nickname} near {caller.Profile?.Nickname}");
+                McsLogger.LogInfo($"[{ForkLog.Tag}] defend: no support spot for {ForkLog.BotName(helper)} near {ForkLog.BotName(caller)}");
             }
             return spot;
         }
@@ -269,13 +269,13 @@ namespace MiyakoCarryService.Client.C2Sain
                 case DefendEventKind.HelpCalled:
                     Say(caller, EPhraseTrigger.NeedHelp, "McsFork/NeedHelp");
                     Say(helper, EPhraseTrigger.Gogogo, "McsFork/ComingToHelp");
-                    line = $"{caller?.Profile?.Nickname} calls for help ({e.Count} enemies in its sector); {helper?.Profile?.Nickname} is coming";
+                    line = $"{ForkLog.BotName(caller)} calls for help ({e.Count} enemies in its sector); {ForkLog.BotName(helper)} is coming";
                     break;
                 case DefendEventKind.HelpEnded:
-                    line = $"{helper?.Profile?.Nickname ?? "a bot"} is no longer needed by {caller?.Profile?.Nickname ?? "a bot"}: {e.Why}";
+                    line = $"{ForkLog.BotName(helper) ?? "a bot"} is no longer needed by {ForkLog.BotName(caller) ?? "a bot"}: {e.Why}";
                     break;
                 case DefendEventKind.HelperBack:
-                    line = $"{helper?.Profile?.Nickname} is back at its spot";
+                    line = $"{ForkLog.BotName(helper)} is back at its spot";
                     break;
                 case DefendEventKind.GroupStarted:
                     line = $"group contact ({e.Count} enemies); the whole squad engages";

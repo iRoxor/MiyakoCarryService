@@ -25,9 +25,9 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         HitBot,
         /// <summary>It damaged the player (McsAILeadPlayer.MarkLeadAttacker).</summary>
         HitPlayer,
-        /// <summary>Its bullet landed near a carry bot (PlayHitEffectPatch).</summary>
+        /// <summary>Its bullet passed near a carry bot while it aimed at the squad (NearMissWatch; before fork v20 the test never ran).</summary>
         ShotNearBot,
-        /// <summary>Its bullet landed near the player (PlayHitEffectPatch, new in fork v18).</summary>
+        /// <summary>Its bullet passed near the player while it aimed at the squad (NearMissWatch; added in v18, first ran in v20).</summary>
         ShotNearPlayer,
     }
 

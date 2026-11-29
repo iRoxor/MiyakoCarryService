@@ -1,7 +1,9 @@
-// SquadRadius.cs -- the fight radius (fork v19): what that radius, and the Defend Me hold, do to one SAIN decision.
+// SquadRadius.cs -- the fight radius (fork v19): what that radius, the Defend Me hold and (fork v20) a bot's wounds do to one SAIN
+// decision.
 //
-// Callers: C2Sain/DecisionPolicy.cs calls SquadDecisionRules.Judge on every SAIN decision that reaches the shared stance rules, with
-// one CoverVetoLatch per carry bot (held in C2Sain/BotForkState.cs). The radius itself is Core/Stance.cs StanceRules.FightRadius;
+// Callers: C2Sain/DecisionPolicy.cs calls SquadDecisionRules.Judge on every SAIN decision that reaches the shared stance rules (and
+// IsWounded to keep the chase leash's timer off a wounded bot's chase), with one CoverVetoLatch per carry bot (held in
+// C2Sain/BotForkState.cs). The radius itself is Core/Stance.cs StanceRules.FightRadius;
 // C2Sain/C2Gate.cs uses it for the leash pull and C2Sain/SquadCombat.cs for the SAIN target hook. The Defend Me hold's own table is
 // DefendHoldRules (Core/DefendHelp.cs). Unity-free so the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can
 // drive it. Reads and writes no files.
@@ -18,6 +20,14 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     /// <summary>Tunables for <see cref="SquadDecisionRules"/>; the plugin uses the defaults.</summary>
     public sealed class SquadDecisionSettings
     {
+        /// <summary>
+        /// Fork v20: seconds after a held Defend Me bot last saw or heard its enemy during which it may stay frozen (SAIN's
+        /// Freeze, which does not scan); after that it gets None and the Guard layer watches its sector (DefendHoldRules). The
+        /// value is PLAN-BUILD-20.md's; not measured in game. Its falsifier: a frozen-view line of 8 s or more for a held Defend bot
+        /// in SAIN's Freeze.
+        /// </summary>
+        public float DefendFreezeWindow = 4f;
+
         /// <summary>
         /// Seconds cover moves stay vetoed after SAIN's chosen cover point was found out of bounds. SAIN clears the cover point
         /// when its SeekCover action stops (SAIN 4.5.1: SeekCoverAction.Stop calls StopSeekingCover), so without this the veto
@@ -38,6 +48,8 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         ToStand,
         /// <summary>Freeze: stay put and listen.</summary>
         ToFreeze,
+        /// <summary>Fork v20: SeekCover, in place of a wounded bot's chase (SAIN still fires at a visible enemy and lets it heal).</summary>
+        ToSeekCover,
     }
 
     /// <summary>What to do with SAIN's squad decision.</summary>
@@ -60,6 +72,8 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         ChaseBeyondRadius,
         /// <summary>A cover move whose cover point lies beyond the fight radius from the player (or one of the last seconds' latch).</summary>
         CoverBeyondRadius,
+        /// <summary>Fork v20: a chase by a bot below the wounded share of its health.</summary>
+        Wounded,
     }
 
     /// <summary>One SAIN decision and the geometry the rules need; built by DecisionPolicy.</summary>
@@ -100,6 +114,21 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>The Defend Me hold radius (m).</summary>
         public float HoldRadius;
+
+        /// <summary>Fork v20: seconds since the decision's enemy was last seen or heard (infinity for never); read by the hold.</summary>
+        public float SinceKnown;
+
+        /// <summary>Fork v20: the bot's health as a share of its maximum (1 at full): current over maximum of all its body parts together.</summary>
+        public float HealthShare;
+
+        /// <summary>
+        /// Fork v20: a bot whose health share is below this stops chasing; 0 turns the rule off. The "Combat: wounded bots stop
+        /// chasing below" setting over 100.
+        /// </summary>
+        public float WoundedBelow;
+
+        /// <summary>Fork v20: the bot's stance; Hyper-aggressive bots chase whatever their health.</summary>
+        public CarryStance Stance;
     }
 
     /// <summary>The answer of <see cref="SquadDecisionRules.Judge"/>.</summary>
@@ -188,13 +217,36 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     }
 
     /// <summary>
-    /// The shared v19 rules for one decision, in this order: the Defend Me hold (DefendHoldRules), then a chase whose destination lies
-    /// beyond the fight radius, then a cover move whose cover point lies beyond it. A chase is replaced by StandAndShoot when the enemy
-    /// is visible and by None otherwise; a cover move beyond the radius becomes None (the plan's B3), so the Guard layer's combat post
-    /// near the player takes the bot.
+    /// The shared v19 rules for one decision, in this order: the Defend Me hold (DefendHoldRules), then (fork v20) a wounded bot's
+    /// chase, then a chase whose destination lies beyond the fight radius, then a cover move whose cover point lies beyond it. A
+    /// wounded bot's combat chase becomes SeekCover and its squad chase None (IsWounded); that SeekCover is judged as any cover
+    /// move, so cover beyond the radius still becomes None. A chase beyond the radius is replaced by StandAndShoot when the enemy
+    /// is visible and by None otherwise; a cover move beyond the radius becomes None (the plan's B3), so the Guard layer's combat
+    /// post near the player takes the bot.
     /// </summary>
     public static class SquadDecisionRules
     {
+        /// <summary>
+        /// Fork v20: whether a bot is too hurt to chase: the rule is on, its health share is below the threshold (exactly at it is
+        /// not below), and its stance retreats when wounded (every stance but Hyper-aggressive). The user's build 19 raid: 冉星
+        /// went to SAIN's Search with 109 of 440 health at 04:49 and died at 04:51 (PLAN-BUILD-20.md, evidence 6).
+        /// </summary>
+        /// <param name="healthShare">The bot's health as a share of its maximum.</param>
+        /// <param name="woundedBelow">The threshold share; 0 turns the rule off.</param>
+        /// <param name="stance">The bot's stance.</param>
+        public static bool IsWounded(float healthShare, float woundedBelow, CarryStance stance)
+        {
+            return woundedBelow > 0f && healthShare < woundedBelow && StanceRules.RetreatsWhenWounded(stance);
+        }
+
+        /// <summary>The overlay and "brain:" line's reason for a wounded bot's replaced chase, such as "wounded (24%)", rounded down.</summary>
+        /// <param name="healthShare">The bot's health as a share of its maximum.</param>
+        public static string WoundedText(float healthShare)
+        {
+            var percent = (int)System.Math.Floor(healthShare * 100f);
+            return "wounded (" + percent.ToString(System.Globalization.CultureInfo.InvariantCulture) + "%)";
+        }
+
         /// <summary>Applies the rules to one decision.</summary>
         /// <param name="now">Game time in seconds.</param>
         /// <param name="input">The decision and the geometry.</param>
@@ -214,7 +266,8 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             if (input.Held)
             {
                 bool? coverBeyond = latched ? true : input.CoverKnown ? input.CoverToAnchor > input.HoldRadius : (bool?)null;
-                var hold = DefendHoldRules.Judge(input.Solo, input.Squad, input.BotToAnchor, coverBeyond, input.HoldRadius);
+                var hold = DefendHoldRules.Judge(input.Solo, input.Squad, input.BotToAnchor, coverBeyond, input.HoldRadius, input.SinceKnown,
+                    settings.DefendFreezeWindow);
                 if (hold.Move != HoldMove.Keep)
                 {
                     solo = input.Visible ? SoloOut.ToStand : hold.Move == HoldMove.StandOrFreeze ? SoloOut.ToFreeze : SoloOut.ToNone;
@@ -224,6 +277,23 @@ namespace MiyakoCarryService.Client.C2Sain.Core
                 {
                     squad = SquadOut.ToNone;
                     reason = SquadRuleReason.DefendHold;
+                }
+            }
+
+            if (IsWounded(input.HealthShare, input.WoundedBelow, input.Stance))
+            {
+                if (solo == SoloOut.Keep && RadiusRules.IsSoloChase(input.Solo))
+                {
+                    solo = SoloOut.ToSeekCover;
+                    reason = SquadRuleReason.Wounded;
+                    // The SeekCover that replaces the chase is judged by its cover point (when SAIN has chosen one) like any other.
+                    outsideRadius = input.CoverKnown && RadiusRules.Beyond(input.CoverToPlayer, input.Radius);
+                    latched = latch != null && latch.Check(now, outsideRadius, settings.CoverLatchSeconds);
+                }
+                if (squad == SquadOut.Keep && RadiusRules.IsSquadChase(input.Squad))
+                {
+                    squad = SquadOut.ToNone;
+                    reason = SquadRuleReason.Wounded;
                 }
             }
 
@@ -240,6 +310,11 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             }
 
             if (solo == SoloOut.Keep && cover && (outsideRadius || latched))
+            {
+                solo = SoloOut.ToNone;
+                reason = SquadRuleReason.CoverBeyondRadius;
+            }
+            if (solo == SoloOut.ToSeekCover && (outsideRadius || latched))
             {
                 solo = SoloOut.ToNone;
                 reason = SquadRuleReason.CoverBeyondRadius;

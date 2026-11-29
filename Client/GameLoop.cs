@@ -443,6 +443,12 @@ namespace MiyakoCarryService.Client
                 return;
             }
 
+            // Fork v20: the raid's carry bots, so log lines tell two with the same nickname apart from the first line on.
+            foreach (var mcsProfile in mcsProfilesDict.Values.SelectMany(profiles => profiles))
+            {
+                C2Sain.ForkLog.RegisterCarryBot(mcsProfile.ProfileId, mcsProfile.Nickname);
+            }
+
             var mcsMgr = MgrAccessor.Get<McsMgr>();
             var subtitlesMgr = MgrAccessor.Get<SubtitlesMgr>();
 
@@ -507,15 +513,14 @@ namespace MiyakoCarryService.Client
                         return;
                     }
 
-                    var mcsBotPlayers = mcsMgr.GetAllMcsSquadMembersByMcsLeadId(leadPlayer.ProfileId);
-
-                    if (mcsBotPlayers == null)
-                    {
-                        return;
-                    }
-
-                    var mcsBotPlayer = mcsBotPlayers.FirstOrDefault();
-                    if (mcsBotPlayer?.AIData?.BotOwner?.BotFollower?.BossToFollow is not McsAILeadPlayer mcsAILeadPlayer)
+                    // Fork v20: the squad's lead object, never through a dead bot. Upstream read the first squad member's
+                    // BotFollower.BossToFollow, dead or not, and BotOwner.Dispose nulls it on death, so after the first carry bot
+                    // died every later hit on the player was dropped (build 19 Labs raid, 2026-11-28: hits after 03:09.8 unrecorded).
+                    var mcsAILeadPlayer = mcsMgr.GetMcsAILeadPlayerByMcsLeadPlayerId(leadPlayer.ProfileId)
+                        ?? mcsMgr.GetAllAliveMcsSquadMembersByMcsLeadId(leadPlayer.ProfileId)
+                            .Select(member => member?.AIData?.BotOwner?.BotFollower?.BossToFollow as McsAILeadPlayer)
+                            .FirstOrDefault(lead => lead != null);
+                    if (mcsAILeadPlayer == null)
                     {
                         return;
                     }

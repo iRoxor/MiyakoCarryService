@@ -10,6 +10,7 @@
 // Log lines with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py):
 //   focus: squad target <enemy> (<reason>), <N> m from you; was <enemy|none>
 //   focus: squad target none (<reason>); was <enemy>
+//   focus: the old target <enemy> died        (fork v20, just before the "focus:" line of the change that replaced it)
 //   spread: squad of <player>: <N> enemy(ies) fought, target <enemy|none> | <bot>: <d> m (<radius <r> m|no radius>), enemy
 //     <enemy|none>, <on target|knows target|target unknown|no target>, <fighting|not fighting>, layer <layer>, decision
 //     <combat>/<squad>/<self> | ...
@@ -183,8 +184,16 @@ namespace MiyakoCarryService.Client.C2Sain
             {
                 return null;
             }
-            var keep = pick != null && SquadHookRules.KeepSainPick(bot.Decision?.DogFightDecision?.DogFightActive == true, pick.IsVisible,
-                Vector3.Distance(botOwner.Position, pick.EnemyPosition), combat.Attacks.SinceHitThisBot(botId, pickId, Time.time), Settings);
+            var keep = false;
+            if (pick != null)
+            {
+                // Fork v20: also what the bot knows of the pick (never where it really is), for a close enemy it cannot see now.
+                var pickKnown = pick.LastKnownPosition;
+                keep = SquadHookRules.KeepSainPick(bot.Decision?.DogFightDecision?.DogFightActive == true, pick.IsVisible,
+                    Vector3.Distance(botOwner.Position, pick.EnemyPosition),
+                    pickKnown.HasValue ? Vector3.Distance(botOwner.Position, pickKnown.Value) : float.PositiveInfinity,
+                    pick.TimeSinceLastKnownUpdated, combat.Attacks.SinceHitThisBot(botId, pickId, Time.time), Settings);
+            }
             return SquadHookRules.ShouldOverride(wanted, pickId, true, Vector3.Distance(known.Value, player.Position),
                 EngageTactics.FightRadius(stance), keep, Settings) ? target : null;
         }
@@ -278,12 +287,19 @@ namespace MiyakoCarryService.Client.C2Sain
             }
         }
 
-        /// <summary>Writes the "focus:" line for a change, with the diagnostic log on.</summary>
+        /// <summary>
+        /// Writes the "focus:" line for a change, with the diagnostic log on; before it, since fork v20, "focus: the old target
+        /// <enemy> died" when the change follows a death (for a change to no target the reason already says so).
+        /// </summary>
         private void LogChange(FocusChange change)
         {
             if (ForkConfig.DebugLog?.Value != true)
             {
                 return;
+            }
+            if (change.PreviousDied && change.Target != null)
+            {
+                McsLogger.LogInfo($"[{ForkLog.Tag}] focus: the old target {NameOf(change.Previous)} died");
             }
             var reason = SquadFocusRules.ReasonText(change.Reason);
             McsLogger.LogInfo(change.Target != null
@@ -315,7 +331,7 @@ namespace MiyakoCarryService.Client.C2Sain
                     : sain?.EnemyController?.GetEnemy(target, true)?.EnemyKnown == true ? "knows target" : "target unknown";
                 var layer = member.Brain?.BaseBrain != null ? member.Brain.ActiveLayerName() : "-";
                 var radius = data != null ? EngageTactics.FightRadius(EngageTactics.CurrentStance(data.Fork)) : float.PositiveInfinity;
-                entries.Append(" | ").Append(member.Profile?.Nickname).Append(": ")
+                entries.Append(" | ").Append(ForkLog.BotName(member)).Append(": ")
                     .Append(Mathf.RoundToInt(Vector3.Distance(member.Position, player.Position))).Append(" m (")
                     .Append(float.IsPositiveInfinity(radius) ? "no radius" : "radius " + Mathf.RoundToInt(radius) + " m").Append("), enemy ")
                     .Append(enemy != null ? enemy.EnemyName : "none").Append(", ").Append(relation).Append(", ")

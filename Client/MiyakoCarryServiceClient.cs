@@ -264,6 +264,8 @@ namespace MiyakoCarryService.Client
             _patches.Add(new C2Sain.Patches.SainShootGatePatch()); // Fork v18: the new Passive fires only at hostile enemies within its range.
             _patches.Add(new C2Sain.Patches.SainManualShootGatePatch()); // Fork v18: ... and never fires suppressively.
             _patches.Add(new C2Sain.Patches.SainSelectEnemyPatch()); // Fork v19: a squad fights its shared target.
+            _patches.Add(new C2Sain.Patches.SainFriendlyFireDistancePatch()); // Fork v20: SAIN's friendly-fire check for a lone carry bot
+            _patches.Add(new C2Sain.Patches.SainFriendlyFireTargetPatch()); // Fork v20: ... on both of its overloads.
 
             if (FikaInstalled)
             {

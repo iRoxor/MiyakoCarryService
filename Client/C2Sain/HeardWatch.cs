@@ -115,7 +115,7 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             _lastLog[key] = now;
             var away = position - botOwner.Position;
-            McsLogger.LogInfo($"[{ForkLog.Tag}] heard: {botOwner.Profile?.Nickname} heard {enemyPlayer?.Profile?.Nickname ?? "an enemy"} ({soundType}) "
+            McsLogger.LogInfo($"[{ForkLog.Tag}] heard: {ForkLog.BotName(botOwner)} heard {enemyPlayer?.Profile?.Nickname ?? "an enemy"} ({soundType}) "
                 + $"{distance:0} m away at {GuardFormation.YawOf(away.x, away.z):0} deg, not seen; squad {mode}"
                 + (alerted ? "; squad alerted" : "") + (said ? "; said \"I hear something.\"" : ""));
         }

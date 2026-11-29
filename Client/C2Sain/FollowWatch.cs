@@ -248,7 +248,7 @@ namespace MiyakoCarryService.Client.C2Sain
             }
         }
 
-        private static string Name(McsBotPlayerData data) => data.Player?.Profile?.Nickname ?? "a carry bot";
+        private static string Name(McsBotPlayerData data) => ForkLog.BotName(data.Player) ?? "a carry bot";
 
         /// <summary>The mover's sprint, refused-sprint and state for the trail line: "sprinting yes, sprint refused no, state Run".</summary>
         private static string DescribeMoverShort(BotOwner bot)

@@ -440,7 +440,7 @@ namespace MiyakoCarryService.Client.C2Sain
         {
             if (ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] {botOwner.Profile?.Nickname}: {text}");
+                McsLogger.LogInfo($"[{ForkLog.Tag}] {ForkLog.BotName(botOwner)}: {text}");
             }
         }
 

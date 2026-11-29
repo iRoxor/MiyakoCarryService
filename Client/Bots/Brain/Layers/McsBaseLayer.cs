@@ -1791,7 +1791,7 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
             {
                 return;
             }
-            var name = McsBotPlayerData.Player?.Profile?.Nickname;
+            var name = C2Sain.ForkLog.BotName(McsBotPlayerData.Player);
             var toPlayer = Vector3.Distance(BotOwner.Position, leadPos);
             if (why == null)
             {

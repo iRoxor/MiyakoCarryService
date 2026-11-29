@@ -46,6 +46,7 @@ namespace MiyakoCarryService.Client.Mgrs
             StartCoroutine(RecordAgentInfo(1f));
             StartCoroutine(RecordBrainTimeline(0.25f)); // Fork: the diagnostic log's brain timeline (C2Sain/BrainWatch)
             StartCoroutine(FeedFootsteps(0.25f)); // Fork v8: AI footsteps for carry bots (C2Sain/FootstepFeed)
+            StartCoroutine(RecordDoorways(C2Sain.DoorWatch.SAMPLE_INTERVAL)); // Fork v20: the diagnostic log's doorway watch (C2Sain/DoorWatch)
             StartCoroutine(UpdateItemData(1f));
             StartCoroutine(RefreshMcsBotPlayersInterestingLoop(10f));
             StartCoroutine(CheckMcsLeadPlayerSeenEnemiesLoop(1f));
@@ -133,6 +134,23 @@ namespace MiyakoCarryService.Client.Mgrs
                 if (Gameloop.IsVaildGameWorld && C2Sain.ForkConfig.HearFootsteps?.Value == true)
                 {
                     C2Sain.FootstepFeed.Tick(GetMcsBotPlayerDatas());
+                }
+            }
+        }
+
+        /// <summary>
+        /// Fork v20: every <paramref name="time"/> seconds, hands the carry bots to C2Sain/DoorWatch, which (with the diagnostic log
+        /// on) logs bots sharing a doorway or standing in one; it catches its own errors.
+        /// </summary>
+        private IEnumerator RecordDoorways(float time)
+        {
+            var waitTime = new WaitForSeconds(time);
+            while (true)
+            {
+                yield return waitTime;
+                if (Gameloop.IsVaildGameWorld)
+                {
+                    C2Sain.DoorWatch.Tick(GetMcsBotPlayerDatas());
                 }
             }
         }

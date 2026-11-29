@@ -57,7 +57,7 @@ namespace MiyakoCarryService.Client.C2Sain
                     return;
                 }
                 var id = bot.ProfileId;
-                var name = player.Profile?.Nickname;
+                var name = ForkLog.BotName(player);
                 if (!player.HealthController.IsAlive)
                 {
                     if (_dead.Add(id))

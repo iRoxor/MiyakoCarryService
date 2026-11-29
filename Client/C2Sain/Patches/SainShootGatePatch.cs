@@ -1,5 +1,7 @@
 // SainShootGatePatch.cs -- Harmony prefixes on the two methods through which SAIN 4.5.1 fires a carry bot's weapon, so the
-// new Passive stance (fork v18) never fires at an enemy it may not (Core/HoldFire.cs, C2Sain/HoldFireGate.cs).
+// new Passive stance (fork v18) never fires at an enemy it may not (Core/HoldFire.cs, C2Sain/HoldFireGate.cs) and (fork v20)
+// no carry bot, whatever its stance, fires through the player or another carry bot (Core/FriendlyLine.cs,
+// C2Sain/FriendlyLineGate.cs; the Passive test runs first).
 //
 // Enabled by MiyakoCarryServicePlugin.EnableAllPatches (SainShootGatePatch and SainManualShootGatePatch). Read in SAIN 4.5.1 with
 // cecil_il.ps1 and il_dump.py (2026-11-25):
@@ -11,13 +13,16 @@
 //   - ManualShootClass.TryShoot(Enemy, Vector3, bool, EShootReason) is the other: suppressive fire at a place
 //     (SAINBotSuppressClass.SuppressPosition), blind fire from cover (BlindFireController) and the flashed bot's return fire.
 // For a carry bot in the new Passive each prefix answers "no shot" (false, SAIN's own "did not shoot") when the enemy is not
-// hostile or is beyond the Passive range, and always for a suppressive shot. Every other bot, and every other stance, passes
-// through untouched. A fault while deciding for a Passive bot blocks the shot (the stance's promise is not to fire), and the
-// exception is logged once. Reads the squad's hostile set and the bot's stance; writes and logs nothing else.
+// hostile or is beyond the Passive range, and always for a suppressive shot. Then, for every carry bot, it answers "no shot" and
+// releases the trigger when the line of fire passes a squad member (FriendlyLineGate, which writes the "friendly fire:" line).
+// Bots that are not carry bots pass through untouched. A fault while deciding for a Passive bot blocks the shot (the stance's
+// promise is not to fire); a fault in the line-of-fire check lets it through (FriendlyLineGate). Each exception is logged once.
+// Reads the squad's hostile set, the bot's stance and the squad members' bodies; writes nothing else.
 
 using System;
 using System.Reflection;
 using HarmonyLib;
+using MiyakoCarryService.Client.Extensions;
 using MiyakoCarryService.Client.Utils;
 using SAIN.Components;
 using SAIN.Models.Enums;
@@ -38,8 +43,9 @@ namespace MiyakoCarryService.Client.C2Sain.Patches
         protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(SAINShootData), "AimAndShootAtEnemy");
 
         /// <summary>
-        /// Answers "no shot" for a Passive carry bot's target that is not hostile or is out of range; runs SAIN's own method
-        /// otherwise.
+        /// Answers "no shot" for a Passive carry bot's target that is not hostile or is out of range, and (fork v20) for any carry
+        /// bot whose line of fire passes the player or another carry bot (FriendlyLineGate, which also releases the trigger); runs
+        /// SAIN's own method otherwise.
         /// </summary>
         /// <param name="__0">The enemy SAIN is about to aim at and fire on.</param>
         /// <param name="__1">The bot's SAIN component.</param>
@@ -48,13 +54,15 @@ namespace MiyakoCarryService.Client.C2Sain.Patches
         public static bool Prefix(Enemy __0, BotComponent __1, ref bool __result)
         {
             EFT.BotOwner botOwner;
+            bool passive;
             try
             {
                 botOwner = __1?.BotOwner;
-                if (__0 == null || !HoldFireGate.AppliesTo(botOwner))
+                if (__0 == null || botOwner == null || !botOwner.IsMcsBotPlayer)
                 {
                     return true;
                 }
+                passive = HoldFireGate.AppliesTo(botOwner);
             }
             catch (Exception e)
             {
@@ -62,19 +70,30 @@ namespace MiyakoCarryService.Client.C2Sain.Patches
                 return true;
             }
 
-            try
+            if (passive)
             {
-                if (HoldFireGate.Allows(botOwner, __0.EnemyProfileId, __0.EnemyPosition))
+                try
                 {
-                    return true;
+                    if (!HoldFireGate.Allows(botOwner, __0.EnemyProfileId, __0.EnemyPosition))
+                    {
+                        __result = false;
+                        return false;
+                    }
+                }
+                catch (Exception e)
+                {
+                    LogOnce(e);
+                    __result = false;
+                    return false;
                 }
             }
-            catch (Exception e)
+
+            if (FriendlyLineGate.BlocksAimedShot(__1, botOwner, __0))
             {
-                LogOnce(e);
+                __result = false;
+                return false;
             }
-            __result = false;
-            return false;
+            return true;
         }
 
         /// <summary>Logs the first exception either shot-gate patch meets; later ones are dropped.</summary>
@@ -95,24 +114,30 @@ namespace MiyakoCarryService.Client.C2Sain.Patches
         protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(ManualShootClass), "TryShoot");
 
         /// <summary>
-        /// Answers "no shot" for a Passive carry bot's suppressive shot, and for any other manual shot at an enemy that is not
-        /// hostile or is out of range; runs SAIN's own method otherwise.
+        /// Answers "no shot" for a Passive carry bot's suppressive shot, for any other manual shot of its at an enemy that is not
+        /// hostile or is out of range, and (fork v20) for any carry bot whose line of fire to the shot's target passes the player or
+        /// another carry bot (FriendlyLineGate, which also releases the trigger); runs SAIN's own method otherwise.
         /// </summary>
         /// <param name="__instance">SAIN's manual shooting class for the bot.</param>
         /// <param name="__0">The enemy the shot is for; null runs SAIN's own method, which refuses it.</param>
+        /// <param name="__1">The point SAIN shoots at.</param>
         /// <param name="__3">Why SAIN wants the shot (suppression, blind fire ...).</param>
         /// <param name="__result">TryShoot's answer when the original is skipped.</param>
         [PatchPrefix]
-        public static bool Prefix(ManualShootClass __instance, Enemy __0, EShootReason __3, ref bool __result)
+        public static bool Prefix(ManualShootClass __instance, Enemy __0, Vector3 __1, EShootReason __3, ref bool __result)
         {
             EFT.BotOwner botOwner;
+            BotComponent bot;
+            bool passive;
             try
             {
                 botOwner = __instance?.BotOwner;
-                if (__0 == null || !HoldFireGate.AppliesTo(botOwner))
+                bot = __instance?.Bot;
+                if (__0 == null || botOwner == null || !botOwner.IsMcsBotPlayer)
                 {
                     return true;
                 }
+                passive = HoldFireGate.AppliesTo(botOwner);
             }
             catch (Exception e)
             {
@@ -120,20 +145,31 @@ namespace MiyakoCarryService.Client.C2Sain.Patches
                 return true;
             }
 
-            try
+            if (passive)
             {
-                var suppression = __3 == EShootReason.SquadSuppressing || __3 == EShootReason.WalkToCoverSuppress || __3 == EShootReason.Suppress;
-                if (HoldFireGate.AllowsManual(botOwner, suppression, __0.EnemyProfileId, __0.EnemyPosition))
+                try
                 {
-                    return true;
+                    var suppression = __3 == EShootReason.SquadSuppressing || __3 == EShootReason.WalkToCoverSuppress || __3 == EShootReason.Suppress;
+                    if (!HoldFireGate.AllowsManual(botOwner, suppression, __0.EnemyProfileId, __0.EnemyPosition))
+                    {
+                        __result = false;
+                        return false;
+                    }
+                }
+                catch (Exception e)
+                {
+                    SainShootGatePatch.LogOnce(e);
+                    __result = false;
+                    return false;
                 }
             }
-            catch (Exception e)
+
+            if (FriendlyLineGate.BlocksManualShot(bot, botOwner, __1))
             {
-                SainShootGatePatch.LogOnce(e);
+                __result = false;
+                return false;
             }
-            __result = false;
-            return false;
+            return true;
         }
     }
 }

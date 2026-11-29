@@ -438,7 +438,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 return null;
             }
 
-            var marker = new Marker { Bot = bot, Name = bot.Profile?.Nickname ?? bot.ProfileId, Head = head, Index = index };
+            var marker = new Marker { Bot = bot, Name = ForkLog.BotName(bot) ?? bot.ProfileId, Head = head, Index = index };
             var period = _settings.DoubleFlashPeriod;
             marker.Phase = StrobeRules.PhaseOffset(index, period);
             var layer = skin.gameObject.layer;

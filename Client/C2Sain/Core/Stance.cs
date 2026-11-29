@@ -185,6 +185,15 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         }
 
         /// <summary>
+        /// Fork v20: whether a badly hurt bot gives up its chases for cover (Core/SquadRadius.cs SquadDecisionRules.IsWounded). Every
+        /// stance but Hyper-aggressive, the user's reckless stance; the new Passive has no chases anyway.
+        /// </summary>
+        public static bool RetreatsWhenWounded(CarryStance stance)
+        {
+            return stance != CarryStance.HyperAggressive;
+        }
+
+        /// <summary>
         /// Whether a bot may chase an enemy it never saw itself (heard, or reported by a squadmate or the
         /// player). Passive, Reactive and Defensive may not, as before v11; the aggressive stances may, as the
         /// Engage orders could.

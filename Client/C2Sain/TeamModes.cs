@@ -32,9 +32,10 @@
 // until a carry bot or the player is shot at, or the player fires at an enemy (when the "Reactive: fight when you
 // shoot" setting is on), and is released until the squad leaves combat.
 // Since fork v18 each squad also has a set of hostile enemies (Core/HoldFire.cs, HostileSet): the enemies that hit a
-// carry bot or the player, or whose bullets landed near either. ApplyDamagePatch, McsAILeadPlayer.MarkLeadAttacker and
-// PlayHitEffectPatch call MarkHostile in every stance; the new Passive stance fires only at those enemies, and only within
-// its range (IsHostile, asked by DecisionPolicy, SainShootGatePatch and HoldFireGate). Clear() forgets the sets at raid end.
+// carry bot or the player, or (fork v20) whose bullets passed near either while they aimed at the squad. ApplyDamagePatch,
+// McsAILeadPlayer.MarkLeadAttacker and NearMissWatch (PlayHitEffectPatch) call MarkHostile in every stance; the new Passive
+// stance fires only at those enemies, and only within its range (IsHostile, asked by DecisionPolicy, SainShootGatePatch and
+// HoldFireGate). Clear() forgets the sets at raid end.
 // Since fork v19 each squad also has a SquadCombat (C2Sain/SquadCombat.cs: the shared target, when each enemy last attacked,
 // the flank turn, the "spread:" lines) and a SquadDefend (C2Sain/SquadDefend.cs: Defend Me in a fight). Pump ticks both every
 // 0.2 s, outside SAIN's own code because they hand SAIN sightings; SquadDefend only while the squad has a Defend zone. While the
@@ -427,8 +428,8 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// Fork v18: records that an enemy attacked the squad first (it hit a carry bot or the player, or its bullet landed near
-        /// either), so the new Passive stance may fire at it from now until the raid ends. The first cause is kept. Does not tick
+        /// Fork v18: records that an enemy attacked the squad first (it hit a carry bot or the player, or, since fork v20, its bullet
+        /// passed near either while it aimed at the squad), so the new Passive stance may fire at it from now until the raid ends. The first cause is kept. Does not tick
         /// the squad. With "Debug: diagnostic log" on, the first marking of each enemy writes "passive: &lt;enemy&gt; is hostile:
         /// hit bot|hit you|shot near bot|shot near you". Called whatever the stance, so an enemy that attacked before the switch
         /// to Passive is still hostile. Since fork v19 every call also records the time of the attack (SquadCombat.Attacks), which
@@ -611,7 +612,7 @@ namespace MiyakoCarryService.Client.C2Sain
                     post = shifted;
                     if (ForkConfig.DebugLog?.Value == true)
                     {
-                        McsLogger.LogInfo($"[{ForkLog.Tag}] defend shift for {bot.Profile?.Nickname}: "
+                        McsLogger.LogInfo($"[{ForkLog.Tag}] defend shift for {ForkLog.BotName(bot)}: "
                             + GuardPlanner.DescribePost(player.Position, player.LookDirection, bot.Position, shifted));
                     }
                 }
@@ -971,7 +972,7 @@ namespace MiyakoCarryService.Client.C2Sain
             foreach (var member in _members)
             {
                 state.Posts.TryGetValue(member.ProfileId, out var post);
-                McsLogger.LogInfo($"[{ForkLog.Tag}]   {member.Profile?.Nickname}: "
+                McsLogger.LogInfo($"[{ForkLog.Tag}]   {ForkLog.BotName(member)}: "
                     + GuardPlanner.DescribePost(player.Position, player.LookDirection, member.Position, post));
             }
             // Fork v9: after the post lines, so log readers that end a plan's block at its first

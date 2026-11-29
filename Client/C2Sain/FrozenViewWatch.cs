@@ -87,7 +87,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
                 if (result == FrozenViewEvent.Started)
                 {
-                    McsLogger.LogInfo($"[{ForkLog.Tag}] frozen view: {player.Profile?.Nickname} has looked at {tracker.RunYaw:0} deg for {tracker.RunSeconds:0} s, "
+                    McsLogger.LogInfo($"[{ForkLog.Tag}] frozen view: {ForkLog.BotName(player)} has looked at {tracker.RunYaw:0} deg for {tracker.RunSeconds:0} s, "
                         + $"{data.Fork.DescribeLook(Time.time)}; " + OpenGroundWatch.DescribeContext(data, player, layer, reason));
                 }
                 else if (result == FrozenViewEvent.Ended)
@@ -99,7 +99,7 @@ namespace MiyakoCarryService.Client.C2Sain
                         FrozenViewEnd.Exempt => "started aiming at an enemy",
                         _ => "stopped being sampled",
                     };
-                    McsLogger.LogInfo($"[{ForkLog.Tag}] frozen view: {player.Profile?.Nickname} {how} after {tracker.RunSeconds:0} s looking at {tracker.EndedRunYaw:0} deg (now {layer}, {reason})");
+                    McsLogger.LogInfo($"[{ForkLog.Tag}] frozen view: {ForkLog.BotName(player)} {how} after {tracker.RunSeconds:0} s looking at {tracker.EndedRunYaw:0} deg (now {layer}, {reason})");
                 }
             }
             catch (Exception e)

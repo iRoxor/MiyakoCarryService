@@ -120,7 +120,7 @@ namespace MiyakoCarryService.Client.C2Sain
             fork.Pull.Reset();
             if (fork.Engage.EndFlank(FlankEnd.Recall) && ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] {botOwner.Profile?.Nickname}: flank leg ended: {FlankEnd.Recall}");
+                McsLogger.LogInfo($"[{ForkLog.Tag}] {ForkLog.BotName(botOwner)}: flank leg ended: {FlankEnd.Recall}");
             }
             LogRecall(botOwner, $"started ({BreakOff.Label(kind)}), {distance:0} m from you");
         }
@@ -315,7 +315,7 @@ namespace MiyakoCarryService.Client.C2Sain
         {
             if (ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] recall: {botOwner.Profile?.Nickname} {text}");
+                McsLogger.LogInfo($"[{ForkLog.Tag}] recall: {ForkLog.BotName(botOwner)} {text}");
             }
         }
 

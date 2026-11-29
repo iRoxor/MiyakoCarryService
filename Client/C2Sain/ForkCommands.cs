@@ -123,7 +123,7 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             if (ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] stance order: {botOwner.Profile?.Nickname} -> {stance}{(team ? " (squad, saved)" : " (this bot, this raid)")}");
+                McsLogger.LogInfo($"[{ForkLog.Tag}] stance order: {ForkLog.BotName(botOwner)} -> {stance}{(team ? " (squad, saved)" : " (this bot, this raid)")}");
             }
             if (stance == CarryStance.Passive)
             {

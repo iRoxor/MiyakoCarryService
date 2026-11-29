@@ -132,7 +132,10 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     {
         /// <summary>Leave it.</summary>
         Keep,
-        /// <summary>StandAndShoot when the enemy is visible, otherwise Freeze.</summary>
+        /// <summary>
+        /// StandAndShoot when the enemy is visible, otherwise Freeze. Since fork v20 only for an enemy seen or heard within the
+        /// freeze window; for an older one the hold answers StandOrNone.
+        /// </summary>
         StandOrFreeze,
         /// <summary>StandAndShoot when the enemy is visible, otherwise None, so the Guard layer walks the bot back.</summary>
         StandOrNone,
@@ -159,7 +162,10 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     /// The Defend Me hold (the plan's G1), applied to a bot that holds its spot or a helper on its way to its support spot. A bot
     /// within the hold radius of its anchor stands or freezes instead of chasing or moving to far cover; a bot already farther than
     /// the radius gets None instead (unless it sees the enemy), so the Guard layer walks it back. Shooting, cover moves that stay
-    /// within the radius, retreats, grenades dodged and dog fights are left alone. Pure function.
+    /// within the radius, retreats, grenades dodged and dog fights are left alone. Since fork v20 a bot freezes (its own Freeze
+    /// too) only while the enemy was seen or heard within the freeze window; after that it gets None, so the Guard layer holds the
+    /// spot, scans the sector and turns to new sounds: SAIN's Freeze does not look around (on Labs, 2026-11-28, the last bot stared
+    /// at 88 degrees for 51 s while Beard moved through 49-140 degrees 15-21 m away). Pure function.
     /// </summary>
     public static class DefendHoldRules
     {
@@ -170,7 +176,10 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <param name="coverBeyond">Whether the cover move leads beyond the radius from the anchor; null when SAIN's cover point
         /// cannot be read, in which case a cover move is replaced only once the bot is already beyond the radius.</param>
         /// <param name="holdRadius">The hold radius (m).</param>
-        public static HoldVerdict Judge(HfSolo solo, HfSquad squad, float botToAnchor, bool? coverBeyond, float holdRadius)
+        /// <param name="sinceKnown">Seconds since the decision's enemy was last seen or heard (infinity for never).</param>
+        /// <param name="freezeWindow">Seconds during which a bot that has lost its enemy may stay frozen.</param>
+        public static HoldVerdict Judge(HfSolo solo, HfSquad squad, float botToAnchor, bool? coverBeyond, float holdRadius,
+            float sinceKnown, float freezeWindow)
         {
             var away = botToAnchor > holdRadius;
             var move = HoldMove.Keep;
@@ -188,6 +197,12 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             else if (solo == HfSolo.Freeze && away)
             {
                 // Freeze away from the anchor would hold the bot there for good; None lets the Guard layer walk it back.
+                move = HoldMove.StandOrNone;
+            }
+            // Fork v20: with the enemy's trail cold, a frozen bot would only stare; None hands it to the Guard layer's watch.
+            var cold = !(sinceKnown <= freezeWindow);
+            if (cold && (move == HoldMove.StandOrFreeze || (move == HoldMove.Keep && solo == HfSolo.Freeze)))
+            {
                 move = HoldMove.StandOrNone;
             }
             return new HoldVerdict(move, RadiusRules.IsSquadChase(squad));

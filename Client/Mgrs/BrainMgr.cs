@@ -50,8 +50,12 @@ namespace MiyakoCarryService.Client.Mgrs
             MiyakoCarryService.Client.C2Sain.FrozenViewWatch.Clear();
             MiyakoCarryService.Client.C2Sain.BrainWatch.Clear();
             MiyakoCarryService.Client.C2Sain.StrobeMarkers.Clear(); // Fork v12: destroys the carry bots' markers
+            MiyakoCarryService.Client.C2Sain.DoorWatch.EndRaid(); // Fork v20: the open doorway runs, before the raid clock stops
             MiyakoCarryService.Client.C2Sain.ForkCost.EndRaid(); // Fork v12: the fork-cost summary, before the raid clock stops
             MiyakoCarryService.Client.C2Sain.ForkLog.StopRaidClock();
+            MiyakoCarryService.Client.C2Sain.ForkLog.ClearNames(); // Fork v20: the raid's carry bot names
+            MiyakoCarryService.Client.C2Sain.NearMissWatch.Clear(); // Fork v20: the near-miss and friendly-fire log limits
+            MiyakoCarryService.Client.C2Sain.FriendlyLineGate.Clear();
             MiyakoCarryService.Client.C2Sain.FootstepFeed.Clear(); // Fork v8: hearing state
             MiyakoCarryService.Client.C2Sain.HeardWatch.Clear();
             MiyakoCarryService.Client.C2Sain.OffMeshWatch.Clear(); // Fork v10: off-navmesh episodes

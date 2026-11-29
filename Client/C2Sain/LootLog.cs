@@ -63,7 +63,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 var player = data.Player;
                 var at = target.RootTransform;
                 var distance = player != null && at != null ? Vector3.Distance(player.Position, at.position).ToString("0") : "?";
-                McsLogger.LogInfo($"[{ForkLog.Tag}] {player?.Profile?.Nickname}: loot target: {ItemName(target)} ({why}) {Where(target)}, {distance} m away");
+                McsLogger.LogInfo($"[{ForkLog.Tag}] {ForkLog.BotName(player)}: loot target: {ItemName(target)} ({why}) {Where(target)}, {distance} m away");
             }
             catch (Exception e)
             {
@@ -80,7 +80,7 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             try
             {
-                var nickname = data.Player?.Profile?.Nickname;
+                var nickname = ForkLog.BotName(data.Player);
                 McsLogger.LogInfo(taken
                     ? $"[{ForkLog.Tag}] {nickname}: loot taken: {ItemName(target)}"
                     : $"[{ForkLog.Tag}] {nickname}: loot not taken: {ItemName(target)} (no room)");
@@ -108,7 +108,7 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             if (root.GetData() is PlayerData body)
             {
-                return $"on the body of {body.Player?.Profile?.Nickname ?? "someone"}";
+                return $"on the body of {ForkLog.BotName(body.Player) ?? "someone"}";
             }
             if (root != item)
             {

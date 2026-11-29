@@ -135,7 +135,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 return;
             }
 
-            var name = botPlayer.Profile?.Nickname;
+            var name = ForkLog.BotName(botPlayer);
             var seconds = fork.Reach.ActionSeconds;
             Vector3 landed;
             switch (action)

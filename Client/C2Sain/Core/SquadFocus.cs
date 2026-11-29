@@ -8,7 +8,8 @@
 //   - SainSelectEnemyPatch (a postfix on SAIN's SAINEnemyController.SelectEnemy) asks SquadHookRules whether to replace SAIN's pick
 //     with the target, ten times a second per carry bot.
 //   - TeamModes.GetGuardPost asks FacingRules whether the guard plan should face the target instead of nothing or an old report.
-//   - ApplyDamagePatch, McsAILeadPlayer.MarkLeadAttacker and PlayHitEffectPatch fill the AttackLog through TeamModes.MarkHostile.
+//   - ApplyDamagePatch, McsAILeadPlayer.MarkLeadAttacker and PlayHitEffectPatch fill the AttackLog through TeamModes.MarkHostile
+//     (since fork v20 PlayHitEffectPatch only for a shooter aiming at the squad, Core/NearMiss.cs).
 // Unity-free so the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
 //
 // Why (PLAN-BUILD-19.md; the user's report of 2026-11-24): the carry bots "act as if they are multiple solo units", each fighting
@@ -24,7 +25,10 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     /// <summary>Tunables for the shared target; the plugin uses the defaults.</summary>
     public sealed class FocusSettings
     {
-        /// <summary>Class 1: an enemy that hit the player, or whose bullet landed near them, this recently (s) ranks first.</summary>
+        /// <summary>
+        /// Class 1: an enemy that hit the player, or (fork v20) whose bullet passed near them while it aimed at the squad, this
+        /// recently (s) ranks first.
+        /// </summary>
         public float ShotAtYouWindow = 10f;
 
         /// <summary>Class 2, and the guard plan's rule: a contact report this recent (s) counts.</summary>
@@ -45,8 +49,19 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>Within one class, another enemy takes over only when its distance to the player is at most this share of the target's.</summary>
         public float NearerShare = 0.7f;
 
-        /// <summary>SAIN's own pick is kept when it is visible and within this many metres of the bot (a close threat).</summary>
+        /// <summary>
+        /// SAIN's own pick is kept when it is visible within this many metres of the bot, or (fork v20) its last known position is
+        /// within them and was updated within <see cref="CloseKnownWindow"/> seconds (a close threat).
+        /// </summary>
         public float CloseThreatRadius = 10f;
+
+        /// <summary>
+        /// Fork v20: seconds since a close pick was last seen or heard during which it still holds the bot's attention unseen.
+        /// Build 19 needed sight: on Labs (2026-11-28) a bot 24 m from the player had Whitemane unseen 9.8 m away, was pointed at
+        /// the squad's target instead, turned away and was killed by Whitemane 9.5 s later (PLAN-BUILD-20.md, evidence 4). The
+        /// value is the plan's; not measured in game.
+        /// </summary>
+        public float CloseKnownWindow = 5f;
 
         /// <summary>SAIN's own pick is kept when it hit this bot within this many seconds.</summary>
         public float CloseHitWindow = 3f;
@@ -71,7 +86,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     /// <summary>How much an enemy matters to the player, highest first (a smaller number outranks a larger one).</summary>
     public enum FocusClass
     {
-        /// <summary>It hit the player, or its bullet landed near them, recently.</summary>
+        /// <summary>It hit the player, or its bullet passed near them while it aimed at the squad, recently.</summary>
         ShotAtYou = 1,
         /// <summary>It is the enemy of the player's latest contact report.</summary>
         Report = 2,
@@ -211,14 +226,21 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>Metres from the player to the new target (0 with none).</summary>
         public readonly float Distance;
 
+        /// <summary>
+        /// Fork v20: true when the target before the call was dropped because it died. A new target's reason names its own class,
+        /// so without this a change after a death could not be told apart from any other (the "focus: the old target ... died" line).
+        /// </summary>
+        public readonly bool PreviousDied;
+
         /// <summary>Creates a change record.</summary>
-        public FocusChange(bool changed, string previous, string target, FocusReason reason, float distance)
+        public FocusChange(bool changed, string previous, string target, FocusReason reason, float distance, bool previousDied)
         {
             Changed = changed;
             Previous = previous;
             Target = target;
             Reason = reason;
             Distance = distance;
+            PreviousDied = previousDied;
         }
     }
 
@@ -338,7 +360,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             }
 
             // The reason is set only where the target changes (taken, dropped), so it is None whenever the target stays.
-            return new FocusChange(previous != TargetId, previous, TargetId, reason, TargetId != null ? TargetDistance : 0f);
+            return new FocusChange(previous != TargetId, previous, TargetId, reason, TargetId != null ? TargetDistance : 0f, dead);
         }
 
         /// <summary>Makes a candidate the target.</summary>
@@ -393,17 +415,23 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>
         /// True when SAIN's own pick is a close direct threat and stays: SAIN is in a dog fight, or the pick is visible within
-        /// CloseThreatRadius of the bot, or it hit this bot within CloseHitWindow seconds.
+        /// CloseThreatRadius of the bot, or (fork v20) the bot knows it is that close, its last known position within
+        /// CloseThreatRadius and updated within CloseKnownWindow seconds, or it hit this bot within CloseHitWindow seconds. The
+        /// known-position rule uses what the bot knows, never where the enemy really is.
         /// </summary>
         /// <param name="dogFight">SAIN runs a dog fight for the bot.</param>
         /// <param name="pickVisible">The bot sees SAIN's pick.</param>
         /// <param name="pickDistance">Metres from the bot to SAIN's pick.</param>
+        /// <param name="pickKnownDistance">Metres from the bot to the pick's last known position (infinity when it has none).</param>
+        /// <param name="sincePickKnown">Seconds since the pick's last known position was updated: since it was seen or heard.</param>
         /// <param name="sincePickHitMe">Seconds since SAIN's pick hit this bot (infinity for never).</param>
         /// <param name="settings">Tunables.</param>
-        public static bool KeepSainPick(bool dogFight, bool pickVisible, float pickDistance, float sincePickHitMe, FocusSettings settings)
+        public static bool KeepSainPick(bool dogFight, bool pickVisible, float pickDistance, float pickKnownDistance, float sincePickKnown,
+            float sincePickHitMe, FocusSettings settings)
         {
             return (settings.KeepDogFight && dogFight)
                 || (pickVisible && pickDistance <= settings.CloseThreatRadius)
+                || (pickKnownDistance <= settings.CloseThreatRadius && sincePickKnown <= settings.CloseKnownWindow)
                 || sincePickHitMe <= settings.CloseHitWindow;
         }
 

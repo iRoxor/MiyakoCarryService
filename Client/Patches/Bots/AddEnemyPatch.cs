@@ -88,7 +88,8 @@ namespace MiyakoCarryService.Client.Patches.Bots
                 return;
             }
 
-            var allMcsMembers = McsMgr.GetAllMcsSquadMembersByMcsLeadId(mcsLeadPlayerId);
+            // Fork v20: living members only; a dead bot's group is not read to hand out enemies.
+            var allMcsMembers = McsMgr.GetAllAliveMcsSquadMembersByMcsLeadId(mcsLeadPlayerId);
 
             _isPropagating = true;
             try
@@ -156,7 +157,8 @@ namespace MiyakoCarryService.Client.Patches.Bots
                     AddGroupMembersAsEnemy(leadGroup, hostileGroup);
                 }
 
-                var mcsBotPlayers = McsMgr.GetAllMcsSquadMembersByMcsLeadId(mcsLeadPlayerId);
+                // Fork v20: living members only; a dead bot's group is not read to hand out enemies.
+                var mcsBotPlayers = McsMgr.GetAllAliveMcsSquadMembersByMcsLeadId(mcsLeadPlayerId);
                 foreach (var mcsBotPlayer in mcsBotPlayers)
                 {
                     var botGroup = mcsBotPlayer?.AIData?.BotOwner?.BotsGroup;

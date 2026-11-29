@@ -99,7 +99,7 @@ namespace MiyakoCarryService.Client.C2Sain
                         OpenGroundEnd.Covered => "reached cover",
                         _ => "stopped being sampled",
                     };
-                    McsLogger.LogInfo($"[{ForkLog.Tag}] open ground: {player.Profile?.Nickname} {how} after {tracker.RunSeconds:0} s still in the open (now {layer}, {reason})");
+                    McsLogger.LogInfo($"[{ForkLog.Tag}] open ground: {ForkLog.BotName(player)} {how} after {tracker.RunSeconds:0} s still in the open (now {layer}, {reason})");
                 }
             }
             catch (Exception e)
@@ -136,7 +136,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>The log line for a bot that has just reached 5 s still in the open.</summary>
         private static string DescribeStart(McsBotPlayerData data, Player player, float seconds, string layer, string reason)
         {
-            return $"[{ForkLog.Tag}] open ground: {player.Profile?.Nickname} has stood still in the open for {seconds:0} s; "
+            return $"[{ForkLog.Tag}] open ground: {ForkLog.BotName(player)} has stood still in the open for {seconds:0} s; "
                 + $"{DescribeContext(data, player, layer, reason)}; nothing solid within {OPEN_SOLID_RADIUS:0.0} m, no bush within {OPEN_BUSH_RADIUS:0.0} m";
         }
 

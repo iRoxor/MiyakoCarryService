@@ -166,7 +166,7 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
             var arrived = fork.Arrival.Update(Time.time, new V3(p.x, p.y, p.z), new V3(fork.GuardSpot.x, fork.GuardSpot.y, fork.GuardSpot.z), _arrival);
             if (fork.Arrival.ArrivedByStall && !wasByStall && ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] arrival: {data.Player?.Profile?.Nickname} stalled {fork.Arrival.Distance:0.0} m short of its {fork.GuardPostKind} spot; watching from there");
+                McsLogger.LogInfo($"[{ForkLog.Tag}] arrival: {ForkLog.BotName(data.Player)} stalled {fork.Arrival.Distance:0.0} m short of its {fork.GuardPostKind} spot; watching from there");
             }
             return arrived;
         }

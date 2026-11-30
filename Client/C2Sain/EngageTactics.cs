@@ -28,12 +28,15 @@
 //         a running leg ends as Leash past the range and is dropped when a recall begins or its grace runs. Since fork v19 a
 //         bot under the Defend Me hold plans none, and a running leg is dropped when the hold applies. Since fork v20 a wounded
 //         bot (below the "wounded bots stop chasing below" health; Core/SquadRadius.cs) plans none, drops a running leg as
-//         Wounded, and hands its turn on at once.
+//         Wounded, and hands its turn on at once. Since fork v21.1 a point is searched only for an enemy within 40 m, needs a
+//         walk of at most 1.6 times the straight distance and 30 m (Core/FlankTurn.cs), and a running leg is dropped as EnemyGone
+//         once its enemy is no longer a living player.
 //   - Hyper-aggressive: GigaChad or Wreckless (the reckless-personality setting), search delay cut to
 //     RECKLESS_SEARCH_DELAY; SAIN does the rest, as the old Engage Enemy Wrecklessly did.
 // The leash per stance is applied by DecisionPolicy, not here.
 
 using System.Collections.Generic;
+using Comfort.Common;
 using EFT;
 using MiyakoCarryService.Client.C2Sain.Core;
 using MiyakoCarryService.Client.Datas;
@@ -301,7 +304,8 @@ namespace MiyakoCarryService.Client.C2Sain
                 {
                     var playerPos = lead != null ? lead.Position : botOwner.Position;
                     var spotLimit = lead != null ? LeashRules.FlankSpotLimit(rangeLimit, _leashRules) : float.PositiveInfinity;
-                    if (C2Nav.TryPickFlankSpot(botOwner.Position, lastKnown.Value, 0, playerPos, spotLimit, out var spot, out var side))
+                    if (C2Nav.TryPickFlankSpot(botOwner.Position, lastKnown.Value, 0, playerPos, spotLimit, _settings, out var spot, out var side,
+                        out var walk))
                     {
                         order.BeginFlank(ToV3(spot), anchor, side, now);
                         fork.FlankEnemyId = enemyId;
@@ -310,7 +314,7 @@ namespace MiyakoCarryService.Client.C2Sain
                         fork.EngageRole = side < 0 ? "flank L" : "flank R";
                         reason = "aggressive: flank start";
                         Say(botOwner, EPhraseTrigger.Gogogo, side < 0 ? "McsFork/FlankLeft" : "McsFork/FlankRight");
-                        LogDebug(botOwner, $"flanking {(side < 0 ? "left" : "right")} to {spot} against {lastKnown.Value}");
+                        LogDebug(botOwner, $"flanking {(side < 0 ? "left" : "right")} to {spot} against {lastKnown.Value}, {walk:0} m walk");
                     }
                     else
                     {
@@ -326,16 +330,30 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Fork v19 (v17 had the first reason only): ends a running flank leg for a reason the leg itself does not test
         /// (Core/FlankTurn.cs FlankRules.DropReason): the recall's no-flank grace is running (before v17 the grace saw only
-        /// chases), the Defend Me hold applies to the bot, the bot is wounded (fork v20), or the squad has moved to another
-        /// target. Writes the bot's flank state.
+        /// chases), the Defend Me hold applies to the bot, the bot is wounded (fork v20), the leg's enemy is gone (fork v21.1), or the
+        /// squad has moved to another target. Writes the bot's flank state.
         /// </summary>
         /// <param name="why">The reason it was dropped.</param>
         /// <returns>True when the leg was dropped.</returns>
         private static bool TryDropFlank(EngageOrder order, bool graceRunning, bool held, bool wounded, bool focusOn, string targetId,
             string legEnemyId, out FlankEnd why)
         {
-            why = FlankRules.DropReason(graceRunning, held, wounded, focusOn, targetId, legEnemyId);
+            why = FlankRules.DropReason(graceRunning, held, wounded, IsLegEnemyAlive(legEnemyId), focusOn, targetId, legEnemyId);
             return why != FlankEnd.None && order.EndFlank(why);
+        }
+
+        /// <summary>
+        /// Fork v21.1: whether the enemy a flank leg was planned against is still a living player (the game world's list of them);
+        /// true for a leg with no enemy id, and without a game world, so a leg is never dropped on a guess.
+        /// </summary>
+        private static bool IsLegEnemyAlive(string legEnemyId)
+        {
+            if (legEnemyId == null)
+            {
+                return true;
+            }
+            var world = Singleton<GameWorld>.Instance;
+            return world == null || world.GetAlivePlayerByProfileID(legEnemyId) != null;
         }
 
         /// <summary>

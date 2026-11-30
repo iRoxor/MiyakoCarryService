@@ -1,8 +1,9 @@
 // ForkLog.cs -- the raid clock the fork's diagnostic lines carry, and (fork v20) the names they give carry bots.
 //
 // OnGameStartedPatch (a postfix on GameWorld.OnGameStarted) starts the clock and BrainMgr.OnRaidEnded
-// stops it. Every fork line written to the BepInEx log opens with Tag, "[C2/SAIN fork v7 04:14.3]"
-// inside a raid (minutes:seconds since the raid started), "[C2/SAIN fork v7]" outside one.
+// stops it. Every fork line written to the BepInEx log opens with Tag, "[C2/SAIN fork v21.1 04:14.3]"
+// inside a raid (minutes:seconds since the raid started), "[C2/SAIN fork v21.1]" outside one (worded by
+// Core/VersionStamp.cs; a build whose minor version is 0 prints none, "v22").
 //
 // The Raid Review mod starts its own clock (a Stopwatch) in a postfix on the same method, and its
 // exports time everything in milliseconds on it, so a fork line's time and a Raid Review time can be
@@ -54,18 +55,7 @@ namespace MiyakoCarryService.Client.C2Sain
         internal static double RaidSeconds => _raid.IsRunning ? _raid.Elapsed.TotalSeconds : -1;
 
         /// <summary>The bracket text every fork log line opens with; see the file header.</summary>
-        internal static string Tag
-        {
-            get
-            {
-                if (!_raid.IsRunning)
-                {
-                    return ForkInfo.Label;
-                }
-                var tenths = (long)(_raid.Elapsed.TotalSeconds * 10);
-                return $"{ForkInfo.Label} {tenths / 600:00}:{tenths % 600 / 10:00}.{tenths % 10}";
-            }
-        }
+        internal static string Tag => VersionStamp.Tag(ForkInfo.Label, RaidSeconds);
 
         /// <summary>
         /// Fork v20: records one of the raid's carry bots, so a nickname two of them share gets its suffix from the first line on.

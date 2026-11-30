@@ -3,12 +3,20 @@
 //
 // C2Sain/EngageTactics.cs calls FlankTurn.Update on every SAIN decision of an Aggressive bot (about ten times a second per bot),
 // with the squad's Aggressive bots in profile-id order, and asks FlankRules which bot may plan a leg, why a running leg must end,
-// and (fork v20) whether a wounded holder hands its turn on. One FlankTurn per squad, held in C2Sain/SquadCombat.cs. Unity-free so
-// the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
+// and (fork v20) whether a wounded holder hands its turn on. One FlankTurn per squad, held in C2Sain/SquadCombat.cs. Since fork
+// v21.1 C2Sain/C2Nav.cs also asks FlankRules which enemies a flank point is searched for, how long a walk to it may be and how to
+// score it. Unity-free so the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no
+// files.
 //
 // Why (PLAN-BUILD-19.md): build 17 gave the base of fire to the first Aggressive bot and made every other one a flanker, each
 // planning against its own enemy. In the build 16 Factory raid of 2026-11-24 two bots walked 15 flank legs against about six
 // different enemy positions while the player was alone.
+//
+// Why the v21.1 rules (PLAN-BUILD-21.1.md C; the user, 2026-11-30: "one of my bots took a massive detour in order to flank - the
+// fight was already over by the time they achieved their goal"). In the build 20 Labs raid (Raid Review 160, 16 legs measured
+// against Raid Review's positions) 2 legs walked on after the target had died (44.7 m in 9.6 s and 59.4 m in 15 s), 5 timed out at
+// 15 s against enemies 35-62 m away having walked 20-59 m, and 2 arrived. Nothing ended a leg when its enemy died, and a flank point
+// could need a walk of up to 2.2 times the distance to the enemy (or that plus 40 m) against enemies up to 150 m away.
 
 using System.Collections.Generic;
 
@@ -169,22 +177,66 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>
         /// Why a running leg must end for a reason the leg itself does not test (EngageOrder.UpdateFlank tests the rest), or None:
-        /// a recall's no-flank grace is running, the Defend Me hold applies to the bot, the bot is wounded (fork v20), or the squad
-        /// has moved to another target. The first that applies, in that order, is the logged reason.
+        /// a recall's no-flank grace is running, the Defend Me hold applies to the bot, the bot is wounded (fork v20), the leg's enemy
+        /// is gone (fork v21.1), or the squad has moved to another target. The first that applies, in that order, is the logged reason.
         /// </summary>
         /// <param name="graceRunning">A recall just ended and its no-chase time runs.</param>
         /// <param name="held">The bot is under the Defend Me hold.</param>
         /// <param name="wounded">The bot is too hurt to chase (SquadDecisionRules.IsWounded).</param>
+        /// <param name="enemyAlive">Fork v21.1: the enemy the leg was planned against is still a living player (true for a leg with no
+        /// enemy id).</param>
         /// <param name="focusOn">The "Combat: fight as one" setting.</param>
         /// <param name="targetId">The squad's target now, or null.</param>
         /// <param name="legEnemyId">The enemy the leg was planned against, or null.</param>
-        public static FlankEnd DropReason(bool graceRunning, bool held, bool wounded, bool focusOn, string targetId, string legEnemyId)
+        public static FlankEnd DropReason(bool graceRunning, bool held, bool wounded, bool enemyAlive, bool focusOn, string targetId,
+            string legEnemyId)
         {
             return graceRunning ? FlankEnd.Recall
                 : held ? FlankEnd.Hold
                 : wounded ? FlankEnd.Wounded
+                : !enemyAlive ? FlankEnd.EnemyGone
                 : !LegStillOnTarget(focusOn, targetId, legEnemyId) ? FlankEnd.Target
                 : FlankEnd.None;
+        }
+
+        /// <summary>
+        /// Fork v21.1: whether a flank point is searched for at all, by the enemy's distance from the bot (seen from above): from
+        /// FlankMinEnemy to FlankMaxEnemy m (C2Nav.TryPickFlankSpot).
+        /// </summary>
+        /// <param name="distance">Horizontal metres from the bot to the enemy's last known position.</param>
+        /// <param name="settings">Tunables.</param>
+        public static bool EnemyInRange(float distance, EngageSettings settings)
+        {
+            return distance >= settings.FlankMinEnemy && distance <= settings.FlankMaxEnemy;
+        }
+
+        /// <summary>
+        /// Fork v21.1: the longest walk (m of navmesh path) a flank point may need: FlankMaxDetour times the straight distance from
+        /// the bot to it, and never more than FlankMaxPath.
+        /// </summary>
+        /// <param name="straight">Straight-line metres from the bot to the point.</param>
+        /// <param name="settings">Tunables.</param>
+        public static float WalkLimit(float straight, EngageSettings settings)
+        {
+            return System.Math.Min(settings.FlankMaxDetour * straight, settings.FlankMaxPath);
+        }
+
+        /// <summary>Fork v21.1: whether a path of <paramref name="length"/> m is within <see cref="WalkLimit"/> (the limit included).</summary>
+        public static bool WalkAllowed(float length, float straight, EngageSettings settings)
+        {
+            return length <= WalkLimit(straight, settings);
+        }
+
+        /// <summary>
+        /// A flank point's score: its cover toward the enemy (C2Nav.ScoreCover) less FlankLengthCost per metre of walk; the higher
+        /// score wins.
+        /// </summary>
+        /// <param name="cover">The cover score.</param>
+        /// <param name="length">The walk in metres.</param>
+        /// <param name="settings">Tunables.</param>
+        public static float SpotScore(float cover, float length, EngageSettings settings)
+        {
+            return cover - length * settings.FlankLengthCost;
         }
 
         /// <summary>

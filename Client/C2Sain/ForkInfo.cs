@@ -6,10 +6,13 @@
 // log, screenshot or dump names the build it came from. The fork's only
 // records are the BepInEx log and that dump, a one-off report per session that
 // nobody pools across builds, so one behaviour counter is enough; there is no
-// schema version.
+// schema version. Since v21.1 the counter has a minor part (ForkMinor), printed
+// as "v21.1"; a build whose minor is 0 prints only the major ("v22",
+// Core/VersionStamp.cs), so builds before 21.1 stamped what they always did.
 
 using System;
 using System.Reflection;
+using MiyakoCarryService.Client.C2Sain.Core;
 
 namespace MiyakoCarryService.Client.C2Sain
 {
@@ -1371,11 +1374,119 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    layers' walks out of doorways, SAIN obeying the cover veto, the poses taking effect and the collision ignore's effect;
         ///    TEST-BUILD-21.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v21).
+        /// 21.1 (2026-11-30) Test build 21.1 (ForkVersion 21, ForkMinor 1): Defend Me spreads out to nearby doorways, and flank legs
+        ///    end when they should. Built on build 21 (commit 0fbaa620) from miyako-carry-service/PLAN-BUILD-21.1.md (the bot behavior
+        ///    session's plan of 2026-11-30). Build 22 (PLAN-BUILD-22.md) builds on it.
+        ///    The user's request (2026-11-30): "the bots have a tendency to crowd a room when "Defend Me" is invoked. For a two-bot
+        ///    service, this is fine, but with three or four Carry bots, it would be advisable to have the excess be in another room (if
+        ///    the doorway is nearby) and cover the necessary ingress points."; "I have witnessed one case where one of my bots took a
+        ///    massive detour in order to flank - the fight was already over by the time they achieved their goal from what I
+        ///    remember."; "I am already running into performance issues, I wouldn't want it such that it has to calculate a lot every
+        ///    time I stop in place."; and "Let's forego the heatmap. Go ahead and plan for 21.1." (no heatmap and no precomputed data).
+        ///    Evidence (the code at 0fbaa620 and build 20's raids):
+        ///    - Defend Me gave each bot one spot 3-5 m from the player, indoors on a straight navmesh line, so three or four bots shared
+        ///      one room. A Defend plan was made in one frame (median 1 ms, at most 2).
+        ///    - The indoor guard plan already found the room's ways in (up to 40 routes to points 12-35 m away, each cut where it left
+        ///      the room, clustered into approaches with a point, direction, kind, width and route count) and threw them away when done.
+        ///      281 indoor plans: median 26 ms of work over a median 10 frames, worst frame 4.3 ms; route tracing was 6.2 s of the
+        ///      7.7 s total, about 0.2% of raid time.
+        ///    - Flank legs (build 20 Labs, Raid Review 160, 16 legs against Raid Review's positions): 2 walked on after the target had
+        ///      died ("squad target none (target dead)" does not end a leg): 44.7 m in 9.6 s and 59.4 m in 15 s; 5 timed out at 15 s,
+        ///      their enemies 35-62 m away, the bots walking 20-59 m; 2 arrived. A flank point allowed a walk of the larger of 2.2 times
+        ///      the distance to the enemy and that distance plus 40 m, scored length only -0.01 per metre against +2 for cover, and legs
+        ///      started against enemies 12-150 m away.
+        ///    Changed (rules in Core/ApproachMap.cs, DefendOverflow.cs, FlankTurn.cs and VersionStamp.cs, which the harness drives):
+        ///    A. Every plan job that traced routes leaves its ways in (ApproachMap: anchor, each approach's point, direction in, kind,
+        ///       width, route count and the points past it, and the doorway zones) on the squad, the newest replacing the last. A Defend
+        ///       plan reuses them when they were traced within 4 m (3D) and 1.5 m of height of it. When none fit and a bot could be sent
+        ///       out (indoors, more bots than the setting), the plan is made as before, every bot on the ring, and a trace starts: the
+        ///       planner's route scan and tracing only (GuardPlanner.BeginAnalysis: no cover search and no posts), sliced under
+        ///       "Guard: planning time per frame"; when it is done the Defend plan is made again within 0.2 s, in a later frame than the
+        ///       trace's last (new serial, shifts reset). A trace that traces no route, or fails, starts no other for 5 s. Nothing new
+        ///       is computed when the kept ways fit.
+        ///    B. New setting "Defend Me: bots kept beside you" (2, from 1 to 4; 4 keeps every bot on the ring, build 21's behaviour).
+        ///       Indoors with ways in, the bots beyond it take outer posts, one per way: doorways, hallways and openings (not stairs)
+        ///       within 8 m of the player and 1 m of their floor, busiest first; a post stands 3-7 m past the approach point on its far
+        ///       side, within 1.5 m of its height, on the navmesh with a path from the player of at most 15 m, in no door zone (a long
+        ///       angle allowed), outside the player's space by the indoor planner's own test (no straight navmesh line from the player
+        ///       and no line of sight from their eyes at chest height, at any height), where neither the player nor a ring post sees it
+        ///       through the way's opening (the door zone's frame for a doorway, else the approach's width across its direction),
+        ///       watching out toward the points past it, scored by cover. The ring (every other bot, spread as before) is planned
+        ///       between the search and the placing; a bot with no way left joins it in the widest gap. An outer bot's shift takes
+        ///       another outer spot of its way under the same rules, never a ring spot. The Defend hold applies around its post and
+        ///       help calls are unchanged; its help sector is the bearing from the player to its way.
+        ///       The space test was added to the plan at this build's question (2026-11-30): a way's direction is the mean of the
+        ///       points past its routes, about 30 degrees off its doorway's axis in the planner harness's two-door room, so "far side"
+        ///       took in part of the player's room, and the opening test refuses only what shows through the opening. In 200 plans of
+        ///       4 bots there, the plan as first written put 396 of 400 outer posts inside the room, asking for the far side of the
+        ///       opening's line still 200, and the space test 0, with the outer post counts unchanged.
+        ///       Its cost in the planner harness's cost model (not a measurement, and it reads high: build 21's own Defend plan,
+        ///       keeping every bot, at a median 4.78 and at most 5.60 ms against the game's 1-2): Defend plans with outer posts a
+        ///       median 4.42 and at most 6.15 ms without the test, 4.58 and 6.32 with it (the 160 plans of its four door rooms).
+        ///    C. A flank leg ends as EnemyGone once its enemy is no longer a living player (FlankRules.DropReason, after Wounded and
+        ///       before Target). A flank point needs a walk of at most 1.6 times its straight distance from the bot and 30 m, loses 0.05
+        ///       score per metre (was 0.01), and none is searched for an enemy farther than 40 m (was 150; the Aggressive leash's
+        ///       default). Bots walked about 4 m/s on the timed-out legs, so 30 m is about 8 s, inside the 15 s timeout. The
+        ///       "flanking" line ends ", <n> m walk".
+        ///    D. The stamp reads v21.1: ForkMinor, the prefix "[C2/SAIN fork v21.1 mm:ss.s]" and the banner "[C2/SAIN fork v21.1]
+        ///       loaded: ..." (Core/VersionStamp.cs). SETTINGS_VERSION 20 (no default moved). The log tools compare versions as (major,
+        ///       minor).
+        ///    Beyond the plan (the bot behavior session should look at them):
+        ///    - The trace plans no posts (the plan reads "a guard plan job"; its posts would not be used), and one starts only when a bot
+        ///      could be sent out; starting it drops a guard plan job in flight, whose posts Defend Me would not use.
+        ///    - A ring bot's shift never takes a spot that sees an outer bot through that bot's opening, and neither does a ring spot
+        ///      added for a bot with no way in.
+        ///    - Outer posts: 21 spots tried per way (4.5, 3.5 and 6 m, up to 75 degrees off the way out) and at most 4 path queries per
+        ///      way per plan, for the one-frame limit; 2.5 m from every other post, as everywhere; no keep-out of the player's view (the
+        ///      opening test takes its place); an outer shift tries 16 random spots.
+        ///    - The Defend plan is also made again when the new setting changes.
+        ///    Seen, not changed:
+        ///    - A flank point is not searched for an enemy beyond 40 m, but the existing code still marks that enemy position as tried
+        ///      ("no flank route; pushing straight"), so a bot that closes in plans no leg until the position moves 10 m.
+        ///    - A helper's support spot can lie where it sees its outer caller through the way in (help calls unchanged by the plan).
+        ///    - The opening test looks at the outer post's own way only: a second way into the room, a window or a low counter could
+        ///      still show it to a ring bot (not to the player at the plan: the space test).
+        ///    - A player standing in or in line with a doorway can get ring spots past it (build 21's player's-space rule), and such
+        ///      a ring bot may see an outer bot past the same door; build 20's friendly-fire check holds fire there (the plan's
+        ///      known limit, found by this build's session).
+        ///    Diagnostics (diagnostic log; both tools print a Build 21.1 section; older logs print as before):
+        ///    - Defend plan headers end "; <n> beside you (kept <k>)", with ways in "; ways in near you: <q>, covered <o>, with no spot
+        ///      <x>"; outer posts' lines end " (outside, <kind>, <n> routes)" before any doorway words.
+        ///    - "defend: kept the guard plan's ways in (<d> m away)", "defend: no ways in known here, tracing", "defend: traced the ways
+        ///      in: <n> way(s) in; <timing>", "defend: could not trace the ways in; <timing>".
+        ///    - "flanking left|right to (..) against (..), <n> m walk" and "flank leg ended: EnemyGone".
+        ///    Records: no log line removed or repurposed; words appended. Schema-visible: the version stamp's format gained the minor.
+        ///    Pooling:
+        ///    - Does NOT pool with v21 or earlier: Defend Me placement and doorway runs during Defend Me time (outer posts stand past
+        ///      doorways); every flank figure (legs, endings, walk lengths).
+        ///    - POOLS with v21 UNRESTRICTED: everything else, including doorway runs outside Defend Me, build 21's own comparison.
+        ///    Falsifiers (written before any v21.1 raid):
+        ///    - Defend Me: with more living bots than "bots kept beside you", indoors with the ways in reused, a plan keeps more bots on
+        ///      the ring than the setting while a way in with a spot went without an outer bot (the header: beside you above kept, and
+        ///      ways in near above covered plus with no spot); a squad member hits an outer bot (Raid Review), or a "friendly fire: held
+        ///      fire" line from a ring bot or the player names an outer bot; over 20 or more minutes of Defend Me, outer bots die at
+        ///      more than twice the ring bots' rate per minute; a Defend plan whose one frame takes 3 ms or more; the user sees an
+        ///      outer bot that cannot see the way it should cover, or bots crowding the room as before.
+        ///    - Flanks: a leg still running 3 s after its enemy died (its end line against Raid Review's kill time); more than 1 in 4
+        ///      legs timing out in a raid with 8 or more legs (build 20 Labs: 5 of 16); fewer than 1 leg per combat minute with
+        ///      Aggressive bots over 5 or more combat minutes (build 20 Labs: 3.7), which would mean the rules made flanking pointless.
+        ///    Errors: any exception naming ApproachMap, DefendOverflow (the Defend overflow), PickFlankSpot or the flank rules.
+        ///    Gates that cannot see the game (what the harnesses do not reach): the navmesh and colliders around real doors (the planner
+        ///    harness's rooms are flat boxes), TeamModes' trace and reuse in the game, the alive-player lookup behind EnemyGone, how the
+        ///    bots walk to outer posts and what they see from them; TEST-BUILD-21.1.md lists what to watch for.
+        ///    Measured: nothing yet (no raid has run v21.1).
         /// </summary>
         public const int ForkVersion = 21;
 
-        /// <summary>Short label used in logs and the overlay.</summary>
-        public const string Label = "C2/SAIN fork v21";
+        /// <summary>
+        /// The minor part of the behaviour version, added for build 21.1 (the user's numbering, 2026-11-30): a build numbered under
+        /// ForkVersion raises it; a new ForkVersion sets it back to 0, which the stamp leaves out. Changelog entries are at
+        /// <see cref="ForkVersion"/>.
+        /// </summary>
+        public const int ForkMinor = 1;
+
+        /// <summary>Short label used in logs and the overlay: "C2/SAIN fork v21.1" (Core/VersionStamp.cs).</summary>
+        public static readonly string Label = VersionStamp.Label(ForkVersion, ForkMinor);
 
         /// <summary>
         /// The assembly's version stamp, "1.1.4.100+&lt;first 8 characters of the commit it was built from&gt;", written into the

@@ -11,7 +11,8 @@
 //
 // Called by TeamModes: BeginPlan when a squad's guard plan is made or remade (no plan yet, the player
 // moved, a contact report arrived or expired, or a bot died), PlanDefend and ShiftDefend (Defend Me,
-// still made in one frame) and DescribePost for the diagnostic log's line per post; since fork v19
+// still made in one frame), BeginAnalysis (fork v21.1: Defend Me's trace of the ways in) and DescribePost
+// for the diagnostic log's line per post; since fork v19
 // SquadDefend calls PlanSupport for a Defend Me helper's support spot, and the contact the guard plan
 // faces may be the squad's target. Uses Unity's navmesh
 // and physics queries and MCS's cached navmesh triangulation (CommandUtils.GetNavMeshVertices). Reads
@@ -29,7 +30,12 @@
 // The indoor plan's diagnostic line is GuardPlanJob.IndoorReport, logged by TeamModes.LogPlan.
 // Defend Me has its own plan (PlanDefend): one spot per bot DEFEND_MIN-DEFEND_MAX m from the player,
 // each in its own sector, and a bot shifting position takes another spot in the same sector
-// (ShiftDefend). TeamModes calls both.
+// (ShiftDefend). TeamModes calls both. Since fork v21.1, indoors, with the squad's kept analysis of the
+// ways into the room (Core/ApproachMap.cs, taken from every plan job that traced routes) and more bots
+// than "Defend Me: bots kept beside you", PlanDefend gives the others a post just outside a way in
+// (Core/DefendOverflow.cs: 3-7 m past it, watching out, hidden from you and the ring posts through its
+// opening), one bot a way, busiest first; an outer bot's shift stays outside the same way, and a ring
+// bot's shift never takes a spot that sees an outer bot through its opening.
 //
 // A post is placed by BestSpot, within a sector either side of the post's direction. Candidates
 // come from two sources: points just behind solid objects in the sector, found the way SAIN's combat
@@ -96,6 +102,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>Fork v21: that doorway's approach point and the direction from it into the player's room, for the plan line.</summary>
         public Vector3 DoorwayPoint;
         public Vector3 DoorwayInward;
+
+        /// <summary>Fork v21.1: the way in a Defend Me outer post covers from outside it, or null for every other post.</summary>
+        public OuterWay Outer;
     }
 
     /// <summary>
@@ -156,6 +165,16 @@ namespace MiyakoCarryService.Client.C2Sain
         /// </summary>
         public List<DoorZone> TracedDoors;
 
+        /// <summary>
+        /// Fork v21.1: the ways into the player's room this job's routes found (TraceApproachSteps), for the squad's kept analysis;
+        /// null until the routes are traced, and when the job traced none (a contact report's fan, an outdoor plan, the player off the
+        /// navmesh).
+        /// </summary>
+        public ApproachMap Analysis;
+
+        /// <summary>Fork v21.1: true for Defend Me's trace of the ways in (<see cref="GuardPlanner.BeginAnalysis"/>): it plans no posts.</summary>
+        public readonly bool AnalysisOnly;
+
         // Cross-step state of the plan's steps (GuardPlanner.PlanSteps and its helpers).
         internal readonly List<Collider> Objects = new();
         internal readonly HashSet<(int, int, int)> Cells = new();
@@ -166,8 +185,9 @@ namespace MiyakoCarryService.Client.C2Sain
 
         private readonly PlanSlicer _slicer;
 
-        internal GuardPlanJob(Vector3 player, Vector3 look, PlanKey key, Vector3? threat, bool indoors, float minRange, float maxRange, bool heard, float now, System.Func<double> clockMs, DoorSet doors)
+        internal GuardPlanJob(Vector3 player, Vector3 look, PlanKey key, Vector3? threat, bool indoors, float minRange, float maxRange, bool heard, float now, System.Func<double> clockMs, DoorSet doors, bool analysisOnly = false)
         {
+            AnalysisOnly = analysisOnly;
             DoorSet = doors;
             Player = player;
             Look = look;
@@ -298,6 +318,16 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>Fork v21: the long-angle view test (a delegate made once, so a spot search allocates none).</summary>
         private static readonly DoorViewProbe _viewProbe = ClearView;
+
+        /// <summary>Fork v21.1: the Defend overflow's tunables (Core/DefendOverflow.cs), the defaults.</summary>
+        private static readonly DefendOverflowSettings _overflow = new();
+
+        /// <summary>Fork v21.1: the spots tried outside one way in, reused by each search of a Defend plan.</summary>
+        private static readonly List<V3> _outerSpots = new();
+
+        /// <summary>Fork v21.1: metres an outer spot may be moved onto the navmesh (approach posts allow the same).</summary>
+        private const float OUTER_SNAP = 0.6f;
+
         private static readonly List<Vector3> _samples = new();
         private static readonly List<bool> _inSpace = new();
         private static readonly List<float> _widths = new();
@@ -324,6 +354,23 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
+        /// Fork v21.1: starts Defend Me's trace of the ways into the player's room: the indoor planner's route scan, tracing and
+        /// clustering, sliced as every plan job is, with no cover search and no posts; its <see cref="GuardPlanJob.Analysis"/> is
+        /// what it is for. Nothing runs until TeamModes.Pump gives the job a frame.
+        /// </summary>
+        /// <param name="player">The player's position.</param>
+        /// <param name="look">The player's view direction.</param>
+        /// <param name="botCount">Living carry bots.</param>
+        /// <param name="now">Game time (Time.time).</param>
+        /// <param name="clockMs">The clock that times the steps; null is the real one.</param>
+        /// <param name="doors">The doorway data, or null with "Guard: keep doorways clear" off.</param>
+        public static GuardPlanJob BeginAnalysis(Vector3 player, Vector3 look, int botCount, float now, System.Func<double> clockMs = null, DoorSet doors = null)
+        {
+            // The ranges only bound posts, which this job does not make.
+            return new GuardPlanJob(player, look, new PlanKey(0, botCount), null, true, DEFEND_MIN, INDOOR_MAX_RANGE, false, now, clockMs, doors, analysisOnly: true);
+        }
+
+        /// <summary>
         /// The guard plan's work as steps (see <see cref="PlanSlicer"/>): each yield ends a step and names
         /// what it spent its time on. Writes the job's posts and indoor report. The decisions are those of
         /// fork v9-v11's Plan; only where the work pauses is new.
@@ -342,6 +389,15 @@ namespace MiyakoCarryService.Client.C2Sain
                 yield break;
             }
             var lookYaw = GuardFormation.YawOf(job.Look.x, job.Look.z);
+            if (job.AnalysisOnly)
+            {
+                // Fork v21.1: Defend Me's trace needs only the routes and what they leave through: no cover search, no posts.
+                foreach (var step in ApproachSteps(job, new ApproachResult(), player, lookYaw, botCount, minRange, maxRange))
+                {
+                    yield return step;
+                }
+                yield break;
+            }
             if (indoors)
             {
                 maxRange = Mathf.Min(maxRange, INDOOR_MAX_RANGE);
@@ -413,8 +469,13 @@ namespace MiyakoCarryService.Client.C2Sain
         /// Defend Me: one spot per bot DEFEND_MIN-DEFEND_MAX m from the player, each bot in its own
         /// sector (GuardFormation.EvenYaws: two bots take the flanks, a lone bot the player's back),
         /// behind cover where the sector has any, and facing a contact report when there is one.
-        /// Returns up to <paramref name="botCount"/> spots; fewer when a sector offers none. Made in one
-        /// frame (not sliced as of fork v12).
+        /// Since fork v21.1, indoors with the squad's kept ways in, the bots beyond "kept beside you" take
+        /// posts outside the ways in instead (DefendOverflow): the busiest ways that offer a spot outside the
+        /// player's space and sight are chosen first, the others' ring is planned for their number, then each
+        /// chosen way gets its best spot that no ring post sees through its opening either (a way without one
+        /// passes its bot to the next), and a bot left without a way joins the ring in the widest gap, out of
+        /// the outer bots' view. Returns up to <paramref name="botCount"/> spots; fewer when a sector offers
+        /// none. Made in one frame (not sliced as of fork v12).
         /// </summary>
         /// <param name="player">The player's position.</param>
         /// <param name="look">The player's view direction.</param>
@@ -422,8 +483,11 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="threat">A contact report to face, or null.</param>
         /// <param name="indoors">True inside the game's indoor zones; spots then need a straight navmesh line to the player.</param>
         /// <param name="doors">Fork v21: the door zones around the player; null keeps build 20's rules.</param>
+        /// <param name="ways">Fork v21.1: the squad's kept ways in that fit here, or null to put every bot on the ring.</param>
+        /// <param name="keptBeside">Fork v21.1: "Defend Me: bots kept beside you"; at DefendOverflowSettings.KeepAll or above every bot stays on the ring.</param>
+        /// <param name="split">Fork v21.1: filled with how the plan split the squad, for the plan header; may be null.</param>
         public static List<GuardPost> PlanDefend(Vector3 player, Vector3 look, int botCount, Vector3? threat, bool indoors,
-            IReadOnlyList<PlanDoor> doors = null)
+            IReadOnlyList<PlanDoor> doors = null, ApproachMap ways = null, int keptBeside = int.MaxValue, DefendSplit split = null)
         {
             var posts = new List<GuardPost>();
             if (botCount <= 0)
@@ -431,36 +495,313 @@ namespace MiyakoCarryService.Client.C2Sain
                 return posts;
             }
             CollectObjects(player, DEFEND_MAX + 2f, _syncObjects);
-            var window = DefendWindow(botCount);
-            var lookYaw = GuardFormation.YawOf(look.x, look.z);
-            foreach (var yaw in GuardFormation.EvenYaws(botCount, lookYaw))
+            // Fork v21.1: the ways in near you, and how many bots may cover them from outside; none without the kept analysis.
+            var slots = ways != null ? DefendOverflow.Slots(indoors, botCount, keptBeside, _overflow) : 0;
+            var near = slots > 0 ? DefendOverflow.Candidates(ways, ToV3(player), _overflow) : null;
+            Vector3 start = default;
+            var onNavMesh = near != null && near.Count > 0 && TryStartPoint(player, out start);
+            var spots = new DefendSpots
             {
-                AddIfFound(posts, BestSpot(_syncObjects, player, yaw, window, DEFEND_MIN, DEFEND_MAX, threat, indoors, posts, "defend", lineYaw: lookYaw, doors: doors));
+                Player = player, LookYaw = GuardFormation.YawOf(look.x, look.z), Threat = threat, Indoors = indoors, Doors = doors, Ways = ways,
+                Posts = posts, OnNavMesh = onNavMesh, Start = start,
+            };
+            var outer = DefendOverflow.Assign(botCount, slots, near, spots, out var noSpot);
+            if (split != null)
+            {
+                split.Bots = botCount;
+                split.Kept = keptBeside;
+                split.Outer = outer;
+                split.UsedWays = slots > 0;
+                split.WaysNear = near?.Count ?? 0;
+                split.NoSpot = noSpot;
             }
             return posts;
         }
 
         /// <summary>
+        /// Fork v21.1: the spot work of one Defend plan that DefendOverflow.Assign drives: the ring (build 21's Defend spots), the
+        /// searches outside the ways in, the outer posts and the ring spots added for bots no way took. One per plan.
+        /// </summary>
+        private sealed class DefendSpots : IDefendSpots<OuterSearch>
+        {
+            public Vector3 Player;
+            public float LookYaw;
+            public Vector3? Threat;
+            public bool Indoors;
+            public IReadOnlyList<PlanDoor> Doors;
+            public ApproachMap Ways;
+            /// <summary>The plan's posts; written.</summary>
+            public List<GuardPost> Posts;
+            /// <summary>False when the player is off the navmesh: no way in then offers a spot.</summary>
+            public bool OnNavMesh;
+            /// <summary>The navmesh point at the player that outer posts' paths start from.</summary>
+            public Vector3 Start;
+            /// <summary>The yaws the ring was planned with, for the gaps.</summary>
+            private float[] _ringYaws = System.Array.Empty<float>();
+
+            /// <summary>See <see cref="IDefendSpots{TSearch}.Search"/>.</summary>
+            public bool Search(WayIn way, out OuterSearch search)
+            {
+                search = OnNavMesh ? SearchOutside(Player, Start, new OuterWay(way, Doors, Ways.Doors), Doors) : null;
+                return search != null && search.Spots.Count > 0;
+            }
+
+            /// <summary>The ring: every bot without a way in to cover, spread as build 21 spreads the squad.</summary>
+            public void PlanRing(int bots)
+            {
+                var window = DefendWindow(bots);
+                _ringYaws = GuardFormation.EvenYaws(bots, LookYaw);
+                foreach (var yaw in _ringYaws)
+                {
+                    AddIfFound(Posts, BestSpot(_syncObjects, Player, yaw, window, DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend", lineYaw: LookYaw, doors: Doors));
+                }
+            }
+
+            /// <summary>See <see cref="IDefendSpots{TSearch}.Place"/>.</summary>
+            public bool Place(OuterSearch search)
+            {
+                var post = PlaceOutside(Player, Start, search, Doors, Posts);
+                AddIfFound(Posts, post);
+                return post != null;
+            }
+
+            /// <summary>A bot no way in could take joins the ring, in the widest gap, where it sees no outer bot through a way in.</summary>
+            public void FillRing(int planned, int total)
+            {
+                var gaps = GuardFormation.FillGaps(_ringYaws, total, LookYaw);
+                for (var i = planned; i < gaps.Count; i++)
+                {
+                    AddIfFound(Posts, BestSpot(_syncObjects, Player, gaps[i], DefendWindow(total), DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend",
+                        p => !SeesOutsiders(p, Posts), lineYaw: LookYaw, doors: Doors));
+                }
+            }
+        }
+
+        /// <summary>
         /// Defend Me: a new spot for a bot shifting position. It is in the same sector as the current
         /// spot, at least SHIFT_MIN_MOVE m from it, at most SHIFT_MAX_PATH m of walking from the bot,
-        /// and clear of the other bots' spots. Null when the sector has no such spot; the bot then
-        /// stays where it is. Runs a navmesh path query per candidate that passes the cheaper tests,
-        /// all in one frame (not sliced as of fork v12).
+        /// and clear of the other bots' spots. Since fork v21.1 an outer bot shifts to another spot outside
+        /// its own way in instead (ShiftOutside), and a ring bot takes no spot that sees an outer bot
+        /// through that bot's way in. Null when there is no such spot; the bot then stays where it is. Runs
+        /// a navmesh path query per candidate that passes the cheaper tests, all in one frame (not sliced as
+        /// of fork v12).
         /// </summary>
         /// <param name="look">The player's view direction now, kept clear (GuardFormationSettings.LineOfFireClearance).</param>
         /// <param name="current">The bot's current Defend Me spot.</param>
         /// <param name="botPos">The bot's position.</param>
+        /// <param name="botCount">The bots on the ring (fork v21.1: living bots without an outer post), which set a ring sector's width.</param>
         /// <param name="others">The other bots' spots.</param>
         /// <param name="doors">Fork v21: the door zones around the player; null keeps build 20's rules.</param>
         public static GuardPost ShiftDefend(Vector3 player, Vector3 look, GuardPost current, Vector3 botPos, int botCount, Vector3? threat, bool indoors, List<GuardPost> others,
             IReadOnlyList<PlanDoor> doors = null)
         {
+            if (current.Outer != null)
+            {
+                return ShiftOutside(player, current, botPos, others, doors);
+            }
             CollectObjects(player, DEFEND_MAX + 2f, _syncObjects);
             return BestSpot(_syncObjects, player, current.SectorYaw, DefendWindow(botCount), DEFEND_MIN, DEFEND_MAX, threat, indoors, others, "defend",
                 p => (p - current.Spot).sqrMagnitude >= SHIFT_MIN_MOVE * SHIFT_MIN_MOVE
+                    && !SeesOutsiders(p, others)
                     && C2Nav.TryCompletePath(botPos, p, out var corners)
                     && C2Nav.PathLength(botPos, corners) <= SHIFT_MAX_PATH,
                 GuardFormation.YawOf(look.x, look.z), doors);
+        }
+
+        /// <summary>
+        /// Fork v21.1 (PLAN-BUILD-21.1.md B4 and B5): the spots outside one way in that could take an outer bot, before the ring posts'
+        /// view is known: each of DefendOverflow.Spots snapped to the navmesh (at most OUTER_SNAP m) where DefendOverflow.MayStand
+        /// allows it (outside the player's space: YourSpace), scored by its cover toward the way out; best first, the earlier of
+        /// equals first. A navmesh sample, the space test for the spots past the cheaper tests and C2Nav.ScoreCover's casts for
+        /// those that pass, per spot.
+        /// </summary>
+        /// <param name="start">The navmesh point at the player.</param>
+        private static OuterSearch SearchOutside(Vector3 player, Vector3 start, OuterWay way, IReadOnlyList<PlanDoor> doors)
+        {
+            var search = new OuterSearch { Way = way };
+            var playerV3 = ToV3(player);
+            var yourSpace = YourSpace(player, start);
+            var watch = new Vector3(way.Outward.X, 0f, way.Outward.Z);
+            DefendOverflow.Spots(way, _overflow, _outerSpots);
+            foreach (var raw in _outerSpots)
+            {
+                if (!NavMesh.SamplePosition(new Vector3(raw.X, raw.Y, raw.Z), out var hit, OUTER_SNAP, NavMesh.AllAreas))
+                {
+                    continue;
+                }
+                var p = hit.position;
+                if (!DefendOverflow.MayStand(way, playerV3, ToV3(p), doors, null, _viewProbe, yourSpace, _doorSettings, _overflow, out _, out _))
+                {
+                    continue;
+                }
+                var score = C2Nav.ScoreCover(p, watch, out var covered);
+                var at = search.Spots.Count;
+                while (at > 0 && search.Spots[at - 1].Score < score)
+                {
+                    at--;
+                }
+                search.Spots.Insert(at, (p, score, covered));
+            }
+            return search;
+        }
+
+        /// <summary>
+        /// Fork v21.1: the best of a way's spots for an outer bot: no ring post sees it through the opening, MIN_POST_SPACING m from
+        /// every post taken, still allowed by the door zones beside them, and with a complete path from the player of at most
+        /// DefendOverflowSettings.MaxPath m. At most PathTries path queries; null when none qualifies.
+        /// </summary>
+        /// <param name="player">The player's position.</param>
+        /// <param name="start">The navmesh point at the player the path starts from.</param>
+        /// <param name="search">The way and its spots, best first.</param>
+        /// <param name="doors">The plan's door zones, or null.</param>
+        /// <param name="taken">The posts planned so far, ring and outer.</param>
+        private static GuardPost PlaceOutside(Vector3 player, Vector3 start, OuterSearch search, IReadOnlyList<PlanDoor> doors, List<GuardPost> taken)
+        {
+            var playerV3 = ToV3(player);
+            var ring = RingSpots(taken);
+            var others = doors != null ? SpotsOf(taken, null) : null;
+            var tries = 0;
+            foreach (var spot in search.Spots)
+            {
+                var p = spot.Spot;
+                // The search already found it outside your space (the same player, in the same frame), so MayStand is not asked again.
+                if (Crowded(p, taken) || !DefendOverflow.Hidden(search.Way, ToV3(p), playerV3, ring)
+                    || !DefendOverflow.MayStand(search.Way, playerV3, ToV3(p), doors, others, _viewProbe, null, _doorSettings, _overflow, out var tag, out var doorway))
+                {
+                    continue;
+                }
+                if (tries++ >= _overflow.PathTries)
+                {
+                    break;
+                }
+                if (!C2Nav.TryCompletePath(start, p, out var corners) || C2Nav.PathLength(start, corners) > _overflow.MaxPath)
+                {
+                    continue;
+                }
+                return OutsidePost(player, search.Way, p, spot.Covered, tag, doorway);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Fork v21.1 (B8): an outer bot's shift: another spot outside its own way in, never a ring spot. Of ShiftTries random spots
+        /// (DefendOverflow.ShiftSpot), those at least SHIFT_MIN_MOVE m from its own, MIN_POST_SPACING m from the others, where
+        /// DefendOverflow.MayStand allows (outside the player's space) and no ring post sees them through the opening, within
+        /// SHIFT_MAX_PATH m of walking from the bot and DefendOverflowSettings.MaxPath m from the player; the best cover wins.
+        /// Null when none qualifies.
+        /// </summary>
+        private static GuardPost ShiftOutside(Vector3 player, GuardPost current, Vector3 botPos, List<GuardPost> others, IReadOnlyList<PlanDoor> doors)
+        {
+            if (!TryStartPoint(player, out var start))
+            {
+                return null;
+            }
+            var way = current.Outer;
+            var playerV3 = ToV3(player);
+            var yourSpace = YourSpace(player, start);
+            var ring = RingSpots(others);
+            var spots = doors != null ? SpotsOf(others, null) : null;
+            var watch = new Vector3(way.Outward.X, 0f, way.Outward.Z);
+            GuardPost best = null;
+            var bestScore = float.MinValue;
+            for (var i = 0; i < _overflow.ShiftTries; i++)
+            {
+                var raw = DefendOverflow.ShiftSpot(way, Random.value, Random.value, _overflow);
+                if (!NavMesh.SamplePosition(new Vector3(raw.X, raw.Y, raw.Z), out var hit, OUTER_SNAP, NavMesh.AllAreas))
+                {
+                    continue;
+                }
+                var p = hit.position;
+                if ((p - current.Spot).sqrMagnitude < SHIFT_MIN_MOVE * SHIFT_MIN_MOVE || Crowded(p, others)
+                    || !DefendOverflow.Hidden(way, ToV3(p), playerV3, ring)
+                    || !DefendOverflow.MayStand(way, playerV3, ToV3(p), doors, spots, _viewProbe, yourSpace, _doorSettings, _overflow, out var tag, out var doorway))
+                {
+                    continue;
+                }
+                var score = C2Nav.ScoreCover(p, watch, out var covered) - Random.value * 0.05f;
+                if (score <= bestScore
+                    || !C2Nav.TryCompletePath(botPos, p, out var walk) || C2Nav.PathLength(botPos, walk) > SHIFT_MAX_PATH
+                    || !C2Nav.TryCompletePath(start, p, out var route) || C2Nav.PathLength(start, route) > _overflow.MaxPath)
+                {
+                    continue;
+                }
+                bestScore = score;
+                best = OutsidePost(player, way, p, covered, tag, doorway);
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Fork v21.1: an outer post: watching out along the way in, its Defend sector the bearing from the player to the way (so an
+        /// enemy coming from there counts as this bot's, DefendHelp).
+        /// </summary>
+        private static GuardPost OutsidePost(Vector3 player, OuterWay way, Vector3 p, bool covered, PostTag tag, int doorway)
+        {
+            return new GuardPost
+            {
+                Spot = p, Watch = new Vector3(way.Outward.X, 0f, way.Outward.Z), Covered = covered, Kind = "defend",
+                SectorYaw = GuardFormation.YawOf(way.Way.Point.X - player.x, way.Way.Point.Z - player.z), Tag = tag, Doorway = doorway, Outer = way,
+            };
+        }
+
+        /// <summary>
+        /// Fork v21.1: the player-space test for outer spots (PlayerSpaceProbe): StraightOrSeen from the navmesh point at the
+        /// player and their eyes. One per search or shift.
+        /// </summary>
+        /// <param name="player">The player's position.</param>
+        /// <param name="start">The navmesh point at the player.</param>
+        private static PlayerSpaceProbe YourSpace(Vector3 player, Vector3 start)
+        {
+            var eye = player + Vector3.up * EYE_HEIGHT;
+            return spot => StraightOrSeen(start, eye, new Vector3(spot.X, spot.Y, spot.Z));
+        }
+
+        /// <summary>Fork v21.1: the navmesh point at the player that outer posts' paths start from; false when the player is off the navmesh.</summary>
+        private static bool TryStartPoint(Vector3 player, out Vector3 start)
+        {
+            var found = NavMesh.SamplePosition(player, out var hit, 1.5f, NavMesh.AllAreas);
+            start = hit.position;
+            return found;
+        }
+
+        /// <summary>Fork v21.1: whether a spot would see any outer post through that post's way in (DefendOverflow.SeenThrough).</summary>
+        private static bool SeesOutsiders(Vector3 spot, List<GuardPost> posts)
+        {
+            foreach (var post in posts)
+            {
+                if (post.Outer != null && DefendOverflow.SeenThrough(ToV3(spot), ToV3(post.Spot), post.Outer.OpeningA, post.Outer.OpeningB))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Fork v21.1: the spots of the ring posts (those without a way in) among <paramref name="posts"/>.</summary>
+        private static List<V3> RingSpots(List<GuardPost> posts)
+        {
+            var spots = new List<V3>(posts.Count);
+            foreach (var post in posts)
+            {
+                if (post.Outer == null)
+                {
+                    spots.Add(ToV3(post.Spot));
+                }
+            }
+            return spots;
+        }
+
+        /// <summary>Fork v21.1: whether a spot is within MIN_POST_SPACING m of a post taken.</summary>
+        private static bool Crowded(Vector3 spot, List<GuardPost> taken)
+        {
+            foreach (var other in taken)
+            {
+                if ((other.Spot - spot).sqrMagnitude < MIN_POST_SPACING * MIN_POST_SPACING)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
@@ -510,6 +851,13 @@ namespace MiyakoCarryService.Client.C2Sain
         private static float DefendWindow(int botCount)
         {
             return botCount <= 1 ? 180f : 180f / botCount;
+        }
+
+        /// <summary>Fork v21.1: the spots found outside one way in, best first. One per way searched.</summary>
+        private sealed class OuterSearch
+        {
+            public OuterWay Way;
+            public readonly List<(Vector3 Spot, float Score, bool Covered)> Spots = new();
         }
 
         /// <summary>What a spot search found: the best candidate and its score. One per search.</summary>
@@ -913,6 +1261,30 @@ namespace MiyakoCarryService.Client.C2Sain
                 job.TracedDoors = found;
                 DoorZones.Gather(job.DoorSet.Links, found, playerV3, _doorSettings, job.Doors);
             }
+            if (traced > 0)
+            {
+                // Fork v21.1: what the routes found, kept for Defend Me, whatever this plan goes on to do with it.
+                job.Analysis = new ApproachMap(playerV3);
+                foreach (var approach in approaches)
+                {
+                    Describe(approach, out var at, out var into, out var look, out var wide);
+                    var past = new List<V3>(approach.Members.Count);
+                    foreach (var member in approach.Members)
+                    {
+                        past.Add(ToV3(beyond[member]));
+                    }
+                    job.Analysis.Ways.Add(new WayIn(ToV3(at), ToV3(into), look, wide, approach.Weight, past));
+                }
+                if (job.TracedDoors != null)
+                {
+                    job.Analysis.Doors.AddRange(job.TracedDoors);
+                }
+            }
+            if (job.AnalysisOnly)
+            {
+                report.Append("; kept the ways in");
+                yield break;
+            }
             if (traced < MIN_ROUTES || left == 0)
             {
                 report.Append(left == 0 && traced >= MIN_ROUTES ? "; no way out found" : "; too few routes").Append(", using the even detail");
@@ -1093,16 +1465,15 @@ namespace MiyakoCarryService.Client.C2Sain
         /// Samples a route every IndoorPlanSettings.SampleStep m from <paramref name="start"/> into
         /// _samples, with whether each point is in the player's space into _inSpace: within
         /// MAX_HEIGHT_FOR_SPACE m of the player's height, and either a straight navmesh line from the
-        /// player or an unobstructed line of sight from the player's eyes at chest height (so a table or
-        /// a pillar does not end the room). Stops once the route has stayed out for OutRun m, or after
-        /// EXIT_SCAN_MAX m plus OutRun. Runs inside one step, so _samples, _inSpace and _widths are free
-        /// for the next route.
+        /// player or an unobstructed line of sight from the player's eyes at chest height (StraightOrSeen,
+        /// so a table or a pillar does not end the room). Stops once the route has stayed out for OutRun m,
+        /// or after EXIT_SCAN_MAX m plus OutRun. Runs inside one step, so _samples, _inSpace and _widths are
+        /// free for the next route.
         /// </summary>
         private static void WalkRoute(Vector3 start, Vector3 eye, float playerY, Vector3[] corners)
         {
             _samples.Clear();
             _inSpace.Clear();
-            var hard = LayersMaskController.HighPolyWithTerrainMask;
             var step = _indoor.SampleStep;
             var needed = Mathf.Max(1, Mathf.CeilToInt(_indoor.OutRun / step - 1e-4f));
             var limit = EXIT_SCAN_MAX + _indoor.OutRun;
@@ -1119,8 +1490,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 while (segment > 0.001f && nextAt <= travelled + segment && nextAt <= limit)
                 {
                     var p = Vector3.Lerp(previous, corner, (nextAt - travelled) / segment);
-                    var inside = Mathf.Abs(p.y - playerY) <= MAX_HEIGHT_FOR_SPACE
-                        && (!NavMesh.Raycast(start, p, out _, NavMesh.AllAreas) || !Physics.Linecast(eye, p + Vector3.up * CHEST_HEIGHT, hard));
+                    var inside = Mathf.Abs(p.y - playerY) <= MAX_HEIGHT_FOR_SPACE && StraightOrSeen(start, eye, p);
                     _samples.Add(p);
                     _inSpace.Add(inside);
                     outCount = inside ? 0 : outCount + 1;
@@ -1137,6 +1507,18 @@ namespace MiyakoCarryService.Client.C2Sain
                     return;
                 }
             }
+        }
+
+        /// <summary>
+        /// The indoor planner's two lines from the player to a point: a straight navmesh line from <paramref name="start"/>, or an
+        /// unobstructed line of sight from <paramref name="eye"/> to chest height above the point. A route point within
+        /// MAX_HEIGHT_FOR_SPACE m of the player's height with either is in the player's space (WalkRoute); since fork v21.1 an
+        /// outer post may have neither (YourSpace). One navmesh raycast, and a linecast when that is blocked.
+        /// </summary>
+        private static bool StraightOrSeen(Vector3 start, Vector3 eye, Vector3 p)
+        {
+            return !NavMesh.Raycast(start, p, out _, NavMesh.AllAreas)
+                || !Physics.Linecast(eye, p + Vector3.up * CHEST_HEIGHT, LayersMaskController.HighPolyWithTerrainMask);
         }
 
         /// <summary>
@@ -1380,7 +1762,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// For the diagnostic log only: one bot's post as planned, e.g. "detail post 9 m from you, 45 deg
         /// right of your view, with cover (bush); walk 11 m". Flags a post the bot has no complete navmesh
         /// path to, since the bot then stops short of it. Since fork v21 a doorway post's line ends with the doorway it watches and
-        /// its tag (DoorStack.PostText). Runs one path query.
+        /// its tag (DoorStack.PostText); since fork v21.1 a Defend Me outer post's walk is followed by "(outside, doorway, 5 routes)"
+        /// (DefendOverflow.PostText), before any doorway words. Runs one path query.
         /// </summary>
         /// <param name="player">The player's position when the plan was made.</param>
         /// <param name="look">The player's view direction then.</param>
@@ -1415,6 +1798,7 @@ namespace MiyakoCarryService.Client.C2Sain
             var offAxis = post.WatchesDoorway && fromDoor.sqrMagnitude > 0.0001f ? Mathf.Abs(Vector3.SignedAngle(post.DoorwayInward, fromDoor, Vector3.up)) : 0f;
             return $"{post.Kind} post {toPost.magnitude:0} m from you, {Mathf.Abs(angle):0} deg {(angle >= 0f ? "right" : "left")} of your view, "
                 + $"{(post.Covered ? "with" : "without")} cover ({C2Nav.DescribeCover(post.Spot, post.Watch)}); {walk}"
+                + (post.Outer != null ? DefendOverflow.PostText(post.Outer) : "")
                 + DoorStack.PostText(post.Tag, post.Doorway, post.WatchesDoorway, fromDoor.magnitude, offAxis);
         }
 

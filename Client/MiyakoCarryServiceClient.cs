@@ -129,7 +129,7 @@ namespace MiyakoCarryService.Client
                 LocalizationManager.Instance.UpdateLocales(kvp.Key, kvp.Value);
             }
             EnableAllPatches();
-            McsLogger.LogInfo($"[{C2Sain.ForkInfo.Label}] loaded: SAIN fights, MCS commands (assembly {C2Sain.ForkInfo.BuildStamp()})"); // Fork v16: names the commit
+            McsLogger.LogInfo(C2Sain.Core.VersionStamp.Banner(C2Sain.ForkInfo.Label, C2Sain.ForkInfo.BuildStamp())); // Fork v16: names the commit; v21.1: worded in Core
             GameLoop.Instance.Init();
         }
 

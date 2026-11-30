@@ -44,10 +44,16 @@
 // In a Defend Me group contact the Defend plan faces the group's middle; a helper's post is its support spot (GetDefendPost).
 // Since fork v21 each squad also has its door zones (C2Sain/DoorZoneSource.cs, SquadDoors), which every guard, Defend, shift and
 // support plan gets while "Guard: keep doorways clear" is on, and which follow spots and the doorway rules read (DoorsOf).
+// Since fork v21.1 each squad also keeps the ways into the player's room (Core/ApproachMap.cs) from its last plan job that traced
+// routes. A Defend plan made indoors with more bots than "Defend Me: bots kept beside you" uses them when they were traced near
+// the player (Core/DefendOverflow.cs), sending the others to posts outside the ways in; when none fit, it keeps every bot beside
+// the player and starts a trace (GuardPlanner.BeginAnalysis), which Pump runs in slices and which makes the Defend plan again once
+// done.
 // Reads and writes no files; with "Debug: diagnostic log" on it writes mode
 // changes, every guard and Defend plan (each bot's post, its cover and the bot's
 // path to it, from GuardPlanner.DescribePost, since fork v21 a "door zones:" line, then one line with the plan's timing: the
-// indoor planner's own line, or "plan timing:") and every Defend shift to the BepInEx log.
+// indoor planner's own line, or "plan timing:"), since fork v21.1 the Defend header's count of bots beside you and the
+// "defend:" lines about the ways in, and every Defend shift to the BepInEx log.
 
 using System.Collections.Generic;
 using Comfort.Common;
@@ -160,6 +166,18 @@ namespace MiyakoCarryService.Client.C2Sain
 
             /// <summary>Fork v12: the squad's lead, kept so Pump can deliver a finished plan outside any bot's request.</summary>
             public McsAILeadPlayer Lead;
+
+            /// <summary>
+            /// Fork v21.1: the ways into the room that the squad's last plan job with traced routes found (a guard plan or Defend Me's
+            /// trace); the newest replaces the last. Null until one traced. Read by MakeDefendPlan.
+            /// </summary>
+            public ApproachMap Ways;
+
+            /// <summary>Fork v21.1: Defend Me's trace of the ways in, run by Pump a few milliseconds a frame, or null.</summary>
+            public GuardPlanJob Trace;
+
+            /// <summary>Fork v21.1: no new trace before this Time.time (the last one kept nothing, or threw).</summary>
+            public float TracePausedUntil = float.NegativeInfinity;
         }
 
         /// <summary>
@@ -167,6 +185,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// each bot's post. A Defend plan's posts change as bots shift (GetDefendPost). Since fork v19 a guard plan facing the
         /// squad's target carries the facing version as a negative ReportId; a Defend plan also remembers the group contact it was
         /// made under (GroupVersion) and its serial number; Facing, when set, is the "facing ..." phrase of the plan's log header.
+        /// Since fork v21.1 a Defend plan also remembers the "bots kept beside you" it was made with (Kept), and is made again once
+        /// Stale (the ways in were traced).
         /// </summary>
         private sealed class GuardPlanState
         {
@@ -176,6 +196,8 @@ namespace MiyakoCarryService.Client.C2Sain
             public int GroupVersion;
             public int Serial;
             public string Facing;
+            public int Kept;
+            public bool Stale;
             public readonly Dictionary<string, GuardPost> Posts = new();
         }
 
@@ -197,6 +219,9 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>Fork v12: the time budget per frame for plan jobs; Pump refreshes BudgetMs from the "Guard: planning time per frame" setting.</summary>
         private static readonly SliceSettings _sliceSettings = new();
+
+        /// <summary>Fork v21.1: the Defend overflow's tunables (Core/DefendOverflow.cs), the defaults; the planner holds its own copy.</summary>
+        private static readonly DefendOverflowSettings _overflow = new();
 
         /// <summary>Fork v12: the entries Pump visits, copied first so nothing it calls can change the list it walks.</summary>
         private static readonly List<Entry> _pumpEntries = new();
@@ -418,6 +443,7 @@ namespace MiyakoCarryService.Client.C2Sain
             entry.Machine.CancelDefend();
             entry.DefendPlan = null;
             entry.Defend.Stop();
+            StopTrace(entry);
             if (ForkConfig.DebugLog?.Value == true)
             {
                 McsLogger.LogInfo($"[{ForkLog.Tag}] squad of {lead.McsLeadPlayer?.Profile?.Nickname}: Defend Me cancelled");
@@ -656,9 +682,18 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
                 GuardPost shifted;
                 var doors = DoorsOf(entry, player);
+                // Fork v21.1: a ring bot's sector is sized by the bots on the ring, not the ones sent outside.
+                var ringBots = _members.Count;
+                foreach (var planned in plan.Posts.Values)
+                {
+                    if (planned.Outer != null)
+                    {
+                        ringBots--;
+                    }
+                }
                 using (ForkCost.Begin(CostKind.Defend))
                 {
-                    shifted = GuardPlanner.ShiftDefend(player.Position, player.LookDirection, post, bot.Position, _members.Count, threat, IsIndoors(player), _otherPosts, doors);
+                    shifted = GuardPlanner.ShiftDefend(player.Position, player.LookDirection, post, bot.Position, ringBots, threat, IsIndoors(player), _otherPosts, doors);
                 }
                 _otherPosts.Clear();
                 if (shifted != null)
@@ -678,22 +713,24 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// The squad's Defend plan, made again first when it is missing or out of date: the player moved DEFEND_REPLAN_MOVE m, a
-        /// report arrived or expired, a group contact started or ended (fork v19), or the number of living bots changed. A new plan
-        /// restarts every bot's shift timer. Expects _members to hold the squad's living bots.
+        /// report arrived or expired, a group contact started or ended (fork v19), the number of living bots changed, or (fork v21.1)
+        /// "bots kept beside you" changed or the ways in were traced. A new plan restarts every bot's shift timer. Expects _members to
+        /// hold the squad's living bots.
         /// </summary>
         private static GuardPlanState RefreshDefendPlan(Entry entry, Player player)
         {
             var group = entry.Defend.Help.GroupActive;
             var reportId = !group && HasLiveReport(entry) ? entry.ReportId : 0;
+            var kept = ForkConfig.DefendKeepBeside?.Value ?? 2;
             var plan = entry.DefendPlan;
-            if (plan != null && plan.ReportId == reportId && plan.GroupVersion == entry.Defend.Help.GroupVersion && plan.BotCount == _members.Count
-                && Vector3.Distance(plan.Anchor, player.Position) <= DEFEND_REPLAN_MOVE)
+            if (plan != null && !plan.Stale && plan.Kept == kept && plan.ReportId == reportId && plan.GroupVersion == entry.Defend.Help.GroupVersion
+                && plan.BotCount == _members.Count && Vector3.Distance(plan.Anchor, player.Position) <= DEFEND_REPLAN_MOVE)
             {
                 return plan;
             }
             var threat = DefendThreat(entry);
-            plan = entry.DefendPlan = MakeDefendPlan(player, threat, reportId, !group && threat.HasValue && entry.ReportHeard, group ? ", facing the group" : null,
-                DoorsOf(entry, player));
+            plan = entry.DefendPlan = MakeDefendPlan(entry, player, threat, reportId, !group && threat.HasValue && entry.ReportHeard, group ? ", facing the group" : null,
+                DoorsOf(entry, player), kept);
             plan.GroupVersion = entry.Defend.Help.GroupVersion;
             plan.Serial = ++entry.DefendPlanSerial;
             foreach (var member in _members)
@@ -722,27 +759,68 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// Plans Defend spots for the bots in _members and gives each the spot that keeps the squad's total
-        /// walk shortest (GuardFormation.Assign). Logs the plan when debug logging is on, in the guard
-        /// plan's format with the header "defend plan for".
+        /// walk shortest (GuardFormation.Assign). Since fork v21.1 the plan gets the kept ways in that fit here (WaysFor, which may
+        /// start a trace instead). Logs the plan when debug logging is on, in the guard
+        /// plan's format with the header "defend plan for", since fork v21.1 ending "; N beside you (kept K)" and, with the ways in,
+        /// "; ways in near you: N, covered N, with no spot N" (DefendSplit.Text).
         /// </summary>
         /// <param name="facing">The "facing ..." phrase for the log header, or null for the usual one.</param>
         /// <param name="doors">Fork v21: the door zones around the player, or null (build 20's rules).</param>
-        private static GuardPlanState MakeDefendPlan(Player player, Vector3? threat, int reportId, bool heard, string facing, IReadOnlyList<PlanDoor> doors)
+        /// <param name="kept">Fork v21.1: "Defend Me: bots kept beside you".</param>
+        private static GuardPlanState MakeDefendPlan(Entry entry, Player player, Vector3? threat, int reportId, bool heard, string facing,
+            IReadOnlyList<PlanDoor> doors, int kept)
         {
-            var state = new GuardPlanState { Anchor = player.Position, ReportId = reportId, BotCount = _members.Count, Facing = facing };
+            var state = new GuardPlanState { Anchor = player.Position, ReportId = reportId, BotCount = _members.Count, Facing = facing, Kept = kept };
             var indoors = IsIndoors(player);
+            var ways = WaysFor(entry, player, indoors, kept);
+            var split = new DefendSplit { Bots = _members.Count, Kept = kept };
             var clock = System.Diagnostics.Stopwatch.StartNew();
             List<GuardPost> posts;
             using (ForkCost.Begin(CostKind.Defend))
             {
-                posts = GuardPlanner.PlanDefend(player.Position, player.LookDirection, _members.Count, threat, indoors, doors);
+                posts = GuardPlanner.PlanDefend(player.Position, player.LookDirection, _members.Count, threat, indoors, doors, ways, kept, split);
             }
             clock.Stop();
             AssignPosts(posts, state);
             // Fork v12: a Defend Me plan is still made in one frame; its timing line says how long that frame held.
             LogPlan("defend plan", player, indoors, posts, threat, heard, state, null,
-                SliceReport.Format(SliceStats.OneFrame(clock.Elapsed.TotalMilliseconds, PlanPhase.Spots)), doors);
+                SliceReport.Format(SliceStats.OneFrame(clock.Elapsed.TotalMilliseconds, PlanPhase.Spots)), doors, split.Text());
             return state;
+        }
+
+        /// <summary>
+        /// Fork v21.1 (PLAN-BUILD-21.1.md A2 and A3): the kept ways in a Defend plan made at the player may use, or null. When none
+        /// fit and a bot could be sent out, starts a trace (unless one is under way or the last one kept nothing a few seconds ago).
+        /// Expects _members to hold the squad's living bots. With "Debug: diagnostic log" on, writes which it did.
+        /// </summary>
+        private static ApproachMap WaysFor(Entry entry, Player player, bool indoors, int kept)
+        {
+            var at = player.Position;
+            var anchor = new V3(at.x, at.y, at.z);
+            switch (DefendOverflow.Step(indoors, _members.Count, kept, entry.Ways, anchor, entry.Trace != null, Time.time, entry.TracePausedUntil, _overflow))
+            {
+                case WaysInStep.Reuse:
+                    LogDefend(DefendOverflow.KeptText(V3.Distance(entry.Ways.Anchor, anchor)));
+                    return entry.Ways;
+                case WaysInStep.Trace:
+                    // The guard plan job's posts are of no use while Defend Me holds, and one job a frame is enough.
+                    entry.Schedule.AbandonJob();
+                    entry.Job = null;
+                    entry.Trace = GuardPlanner.BeginAnalysis(at, player.LookDirection, _members.Count, Time.time, null, JobDoors(entry, player));
+                    LogDefend(DefendOverflow.TracingText);
+                    return null;
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>Fork v21.1: writes one "defend: ..." line when the diagnostic log is on.</summary>
+        private static void LogDefend(string text)
+        {
+            if (ForkConfig.DebugLog?.Value == true)
+            {
+                McsLogger.LogInfo($"[{ForkLog.Tag}] {text}");
+            }
         }
 
         /// <summary>Records where the player saw an enemy (MCS's hand-over), as a short-lived look target.</summary>
@@ -816,27 +894,36 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Fork v12: starts a guard plan job for the player as they stand now. Plans nothing itself; Pump runs it. Since fork v21,
         /// with "Guard: keep doorways clear" on, the job gets the door zones near the player and the bots and the squad's last
-        /// traced doorways; a fault reading them leaves the job on build 20's rules.
+        /// traced doorways (JobDoors).
         /// </summary>
         private static GuardPlanJob BeginJob(Entry entry, Player player, Vector3? threat, PlanKey key, bool heard)
         {
             var minRange = ForkConfig.GuardPostMin?.Value ?? 3f;
             var maxRange = Mathf.Max(minRange + 1f, ForkConfig.GuardPostMax?.Value ?? 12f);
-            DoorSet doors = null;
-            if (DoorwayClear.On)
-            {
-                try
-                {
-                    FillDoorMembers(player);
-                    doors = entry.Doors.ForJob(player.Position, _doorMembers);
-                }
-                catch (System.Exception e)
-                {
-                    DoorwayClear.Fault("the door zones (DoorZones)", e);
-                }
-            }
             return GuardPlanner.BeginPlan(player.Position, player.LookDirection, key, threat, IsIndoors(player), minRange, maxRange, heard, Time.time,
-                null, doors);
+                null, JobDoors(entry, player));
+        }
+
+        /// <summary>
+        /// Fork v21: the doorway data a plan job (or fork v21.1's trace) starts from, or null with "Guard: keep doorways clear" off;
+        /// a fault reading it leaves the job on build 20's rules.
+        /// </summary>
+        private static DoorSet JobDoors(Entry entry, Player player)
+        {
+            if (!DoorwayClear.On)
+            {
+                return null;
+            }
+            try
+            {
+                FillDoorMembers(player);
+                return entry.Doors.ForJob(player.Position, _doorMembers);
+            }
+            catch (System.Exception e)
+            {
+                DoorwayClear.Fault("the door zones (DoorZones)", e);
+                return null;
+            }
         }
 
         /// <summary>
@@ -846,7 +933,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// of seconds (the squad left the guard layer). A job that throws is dropped and not retried for
         /// 5 s; the exception goes to the BepInEx log at most once per 30 s. Writes the squad's plan in
         /// force; with the diagnostic log on, logs the new plan. Since fork v19 it also ticks each squad's
-        /// shared target and Defend Me help (<see cref="TickSquad"/>).
+        /// shared target and Defend Me help (<see cref="TickSquad"/>); since fork v21.1 it also runs Defend Me's trace of the ways
+        /// in (<see cref="RunTrace"/>).
         /// </summary>
         internal static void Pump()
         {
@@ -871,6 +959,7 @@ namespace MiyakoCarryService.Client.C2Sain
                         McsLogger.LogError($"[{ForkLog.Tag}] squad tick (SquadCombat, SquadDefend) failed: {e}");
                     }
                 }
+                RunTrace(entry, now);
 
                 var job = entry.Job;
                 if (job == null)
@@ -913,6 +1002,78 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
             }
             _pumpEntries.Clear();
+        }
+
+        /// <summary>
+        /// Fork v21.1: gives Defend Me's trace of the ways in its slice of this frame (the planner's budget) while the squad has a
+        /// Defend zone (it is dropped otherwise), and takes its result (DeliverTrace). A trace that throws is dropped, none starts for
+        /// DefendOverflowSettings.TracePause s, and the exception goes to the BepInEx log at most once per 30 s.
+        /// </summary>
+        private static void RunTrace(Entry entry, float now)
+        {
+            var trace = entry.Trace;
+            if (trace == null)
+            {
+                return;
+            }
+            try
+            {
+                if (!(entry.Machine.HasZone && entry.Machine.ZoneIsDefend))
+                {
+                    StopTrace(entry);
+                    return;
+                }
+                using (ForkCost.Begin(CostKind.Planner))
+                {
+                    _sliceSettings.BudgetMs = ForkConfig.PlannerBudgetMs?.Value ?? 3f;
+                    trace.RunFrame(_sliceSettings);
+                }
+                if (trace.Done)
+                {
+                    DeliverTrace(entry, trace, now);
+                }
+            }
+            catch (System.Exception e)
+            {
+                entry.Trace = null;
+                entry.TracePausedUntil = now + _overflow.TracePause;
+                if (now - _lastFaultLog > FAULT_LOG_INTERVAL)
+                {
+                    _lastFaultLog = now;
+                    McsLogger.LogError($"[{ForkLog.Tag}] Defend Me's trace of the ways in (ApproachMap) failed: {e}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Fork v21.1: keeps a finished trace's ways in and doorways on the squad and marks its Defend plan stale, so the next squad
+        /// tick or post request (within TICK_INTERVAL s) makes it again with them, in a later frame than the trace's last slice; a
+        /// trace that traced no route keeps nothing and pauses new ones. With the diagnostic log on, logs which and what it cost.
+        /// </summary>
+        private static void DeliverTrace(Entry entry, GuardPlanJob trace, float now)
+        {
+            entry.Trace = null;
+            var timing = SliceReport.Format(trace.Stats) + System.FormattableString.Invariant($", ready {now - trace.StartedAt:0.00} s after it began");
+            if (trace.Analysis == null)
+            {
+                entry.TracePausedUntil = now + _overflow.TracePause;
+                LogDefend(DefendOverflow.NoTraceText(timing));
+                return;
+            }
+            entry.Ways = trace.Analysis;
+            entry.Doors.SetTraced(trace.TracedDoors);
+            LogDefend(DefendOverflow.TracedText(trace.Analysis.Ways.Count, timing));
+            if (entry.DefendPlan != null)
+            {
+                entry.DefendPlan.Stale = true;
+            }
+        }
+
+        /// <summary>Fork v21.1: gives up Defend Me's trace of the ways in, if one is under way.</summary>
+        private static void StopTrace(Entry entry)
+        {
+            entry.Trace?.Abandon();
+            entry.Trace = null;
         }
 
         /// <summary>
@@ -978,6 +1139,10 @@ namespace MiyakoCarryService.Client.C2Sain
             entry.Plan = state;
             entry.Schedule.Delivered();
             entry.Doors.SetTraced(job.TracedDoors);
+            if (job.Analysis != null)
+            {
+                entry.Ways = job.Analysis; // Fork v21.1: kept for Defend Me.
+            }
             var timing = SliceReport.Format(job.Stats) + System.FormattableString.Invariant($", ready {now - job.StartedAt:0.00} s after it began");
             LogPlan("guard plan", player, job.Indoors, job.Posts, job.Threat, job.Heard, state, job.IndoorReport, timing,
                 job.DoorSet != null ? job.Doors : null);
@@ -1034,13 +1199,15 @@ namespace MiyakoCarryService.Client.C2Sain
         /// "; 22 ms in 8 frame(s), worst frame 3.4 ms (scan 2.1, routes 17.4, posts 2.5), ready 0.15 s after
         /// it began" (it ended with "; 22 ms" before), and any other plan gets a "plan timing: ..." line
         /// in the same words (a Defend Me plan, made in one frame, has no "ready"). Since fork v21 a plan made with door zones writes
-        /// "door zones: N (D doors, T traced)" after its post lines.
+        /// "door zones: N (D doors, T traced)" after its post lines. Since fork v21.1 a Defend plan's header ends with
+        /// <paramref name="split"/> (after any off-navmesh note).
         /// </summary>
         /// <param name="indoorReport">The indoor planner's line without its timing, or null.</param>
         /// <param name="timing">SliceReport.Format of the plan's cost, with the time to ready for a sliced plan.</param>
         /// <param name="doors">Fork v21: the plan's door zones, or null when it was made without them.</param>
+        /// <param name="split">Fork v21.1: a Defend plan's DefendSplit.Text, or null.</param>
         private static void LogPlan(string what, Player player, bool indoors, List<GuardPost> posts, Vector3? threat, bool heard, GuardPlanState state, string indoorReport, string timing,
-            IReadOnlyList<PlanDoor> doors)
+            IReadOnlyList<PlanDoor> doors, string split = null)
         {
             if (ForkConfig.DebugLog?.Value != true)
             {
@@ -1048,7 +1215,8 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             McsLogger.LogInfo($"[{ForkLog.Tag}] {what} for {player.Profile?.Nickname}: {(indoors ? "indoors" : "outdoors")}, "
                 + $"{posts.Count} post(s) for {_members.Count} bot(s){state.Facing ?? (threat.HasValue ? (heard ? ", facing a heard sound" : ", facing a contact report") : "")}"
-                + (posts.Count < _members.Count ? OffMeshWatch.PlanNote(player.Position) : ""));
+                + (posts.Count < _members.Count ? OffMeshWatch.PlanNote(player.Position) : "")
+                + split);
             foreach (var member in _members)
             {
                 state.Posts.TryGetValue(member.ProfileId, out var post);

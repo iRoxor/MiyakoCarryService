@@ -15,7 +15,8 @@
 // ForceTeleportCommandAction) and tests whether the player is on the navmesh (OffMeshWatch, the plan
 // log). Since fork v12 the three searches TryPickFollowSpot, TryPickFlankSpot and TryClosestReachable run
 // inside timing scopes (ForkCost, switched on one by one in the F12 menu), so every caller is timed alike. Since fork v21 the
-// callers may pass the door zones around the player, which follow spots then stay out of (Core/DoorZones.cs).
+// callers may pass the door zones around the player, which follow spots then stay out of (Core/DoorZones.cs). Since fork v21.1 a
+// flank point needs a shorter walk and an enemy no farther than 40 m (Core/FlankTurn.cs FlankRules).
 // Reads and writes no files; uses Unity's navmesh and physics queries.
 
 using System.Collections.Generic;
@@ -241,11 +242,12 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Picks the end of a flank leg: a navmesh point off to one side of the enemy's last known
         /// position, 40-85 degrees around from the line between the enemy and the bot, at 0.7 times the
-        /// bot's distance (10-40 m) from the enemy. A candidate needs a complete path from the bot that is
-        /// at most 2.2 times the straight distance (or that plus 40 m) and never passes within 8 m (or
+        /// bot's distance (10-40 m) from the enemy. A candidate needs a complete path from the bot within
+        /// the walk limit (Core/FlankTurn.cs FlankRules.WalkLimit: 1.6 times the straight distance to it, at most 30 m, since fork
+        /// v21.1; up to build 21 the larger of 2.2 times the distance to the enemy or that plus 40 m) and never passes within 8 m (or
         /// 0.4 times the radius) of the enemy. Since fork v17 a candidate also has to lie within
         /// <paramref name="spotLimit"/> of the player (Core/LeashRules.FlankSpotAllowed), so a leg never leads the bot
-        /// off past the Aggressive leash. Prefers cover toward the enemy, then the shorter path.
+        /// off past the Aggressive leash. Prefers cover toward the enemy, then the shorter path (FlankRules.SpotScore).
         /// </summary>
         /// <param name="botPos">The bot's position.</param>
         /// <param name="enemyPos">The enemy's last known position.</param>
@@ -253,32 +255,37 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="playerPos">The player's position (the leash's centre).</param>
         /// <param name="spotLimit">The farthest from the player a flank point may lie (m); float.PositiveInfinity for no limit
         /// (Core/LeashRules.FlankSpotLimit).</param>
+        /// <param name="settings">Fork v21.1: the flank tunables (the enemy range, the walk limit and the score's cost of walking).</param>
         /// <param name="spot">The chosen point.</param>
         /// <param name="side">The side it lies on (+1 the bot's right as it faces the enemy, -1 its left).</param>
-        /// <returns>False when the enemy is closer than 12 m or farther than 150 m, or no candidate qualifies.</returns>
-        public static bool TryPickFlankSpot(Vector3 botPos, Vector3 enemyPos, int preferredSide, Vector3 playerPos, float spotLimit, out Vector3 spot, out int side)
+        /// <param name="walk">Fork v21.1: the navmesh walk to it in metres, for the log.</param>
+        /// <returns>False when the enemy is closer than 12 m or (fork v21.1; 150 m before) farther than 40 m, or no candidate
+        /// qualifies.</returns>
+        public static bool TryPickFlankSpot(Vector3 botPos, Vector3 enemyPos, int preferredSide, Vector3 playerPos, float spotLimit,
+            EngageSettings settings, out Vector3 spot, out int side, out float walk)
         {
             using (ForkCost.Begin(CostKind.Flank))
             {
-                return PickFlankSpot(botPos, enemyPos, preferredSide, playerPos, spotLimit, out spot, out side);
+                return PickFlankSpot(botPos, enemyPos, preferredSide, playerPos, spotLimit, settings, out spot, out side, out walk);
             }
         }
 
         /// <summary>The work of <see cref="TryPickFlankSpot"/>, which only adds the fork v12 timing scope around it.</summary>
-        private static bool PickFlankSpot(Vector3 botPos, Vector3 enemyPos, int preferredSide, Vector3 playerPos, float spotLimit, out Vector3 spot, out int side)
+        private static bool PickFlankSpot(Vector3 botPos, Vector3 enemyPos, int preferredSide, Vector3 playerPos, float spotLimit,
+            EngageSettings settings, out Vector3 spot, out int side, out float walk)
         {
             spot = default;
             side = 0;
+            walk = 0f;
             var toBot = botPos - enemyPos;
             toBot.y = 0f;
             var distance = toBot.magnitude;
-            if (distance < 12f || distance > 150f)
+            if (!FlankRules.EnemyInRange(distance, settings))
             {
                 return false;
             }
             var baseDir = toBot / distance;
             var radius = Mathf.Clamp(distance * 0.7f, 10f, 40f);
-            var maxPath = Mathf.Max(2.2f * distance, distance + 40f);
             var keepAway = Mathf.Max(8f, 0.4f * radius);
             var bestScore = float.MinValue;
             var sideCount = preferredSide != 0 ? 1 : 2;
@@ -305,18 +312,20 @@ namespace MiyakoCarryService.Client.C2Sain
                         continue;
                     }
                     var length = PathLength(botPos, corners);
-                    if (length > maxPath || MinDistanceToPath(botPos, corners, enemyPos) < keepAway)
+                    if (!FlankRules.WalkAllowed(length, Vector3.Distance(botPos, p), settings)
+                        || MinDistanceToPath(botPos, corners, enemyPos) < keepAway)
                     {
                         continue;
                     }
                     var toEnemy = enemyPos - p;
                     toEnemy.y = 0f;
-                    var score = ScoreCover(p, toEnemy.normalized, out _) - length * 0.01f;
+                    var score = FlankRules.SpotScore(ScoreCover(p, toEnemy.normalized, out _), length, settings);
                     if (score > bestScore)
                     {
                         bestScore = score;
                         spot = p;
                         side = trySide;
+                        walk = length;
                     }
                 }
             }

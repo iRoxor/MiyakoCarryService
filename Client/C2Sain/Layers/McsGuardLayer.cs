@@ -10,8 +10,9 @@
 // Behaviour, in order:
 //   - flank leg: go to the leg's point, sprinting while far from it;
 //   - Defend Me (the squad has a Defend zone, in combat or not): go to this bot's
-//     Defend spot 3-5 m from the player (TeamModes.GetDefendPost), watching outward
-//     on short shifts between spots, then watch from it;
+//     Defend spot 3-5 m from the player, or (fork v21.1, indoors, for a bot sent
+//     out) just outside a nearby way into the room (TeamModes.GetDefendPost),
+//     watching outward on short shifts between spots, then watch from it;
 //   - guard: go to this bot's post in the squad's guard plan (TeamModes.GetGuardPost,
 //     planned by GuardPlanner: a protection detail around the player outdoors,
 //     the approaches indoors, facing a contact report when there is one), then

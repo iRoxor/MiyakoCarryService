@@ -14,10 +14,10 @@
 // bot strays beyond the stance's leash range from the player (since fork v17), when a
 // recall begins or its grace is running (EndFlank, since v17), when the squad moves to
 // another target or the Defend Me hold applies to the bot (since v19), when the bot is
-// wounded (since v20), or after FlankTimeoutSeconds. One leg is run per enemy position; a new leg needs
-// the enemy's known position to move by FlankReplanDistance. Whether a leg may be
-// planned at all near the leash range is Core/LeashRules.cs; who may flank, and
-// against whom, is Core/FlankTurn.cs (fork v19).
+// wounded (since v20), when its enemy is gone (since v21.1), or after FlankTimeoutSeconds. One leg is run per enemy position; a new
+// leg needs the enemy's known position to move by FlankReplanDistance. Whether a leg may be
+// planned at all near the leash range is Core/LeashRules.cs; who may flank, against whom,
+// and (fork v21.1) which points a leg may lead to is Core/FlankTurn.cs.
 
 namespace MiyakoCarryService.Client.C2Sain.Core
 {
@@ -57,6 +57,12 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// dropped (EndFlank).
         /// </summary>
         Wounded,
+
+        /// <summary>
+        /// Fork v21.1 (PLAN-BUILD-21.1.md C1): the enemy the leg was planned against is dead or no longer a living player, so the leg
+        /// was dropped (EndFlank).
+        /// </summary>
+        EnemyGone,
     }
 
     /// <summary>Tunables for <see cref="EngageOrder"/>.</summary>
@@ -70,6 +76,37 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         /// <summary>Metres the enemy's known position must move before another leg is planned.</summary>
         public float FlankReplanDistance = 10f;
+
+        /// <summary>
+        /// No flank point is searched for against an enemy nearer than this (m, seen from above) to the bot: 12, every build's since
+        /// flank legs began (fork v2); not measured.
+        /// </summary>
+        public float FlankMinEnemy = 12f;
+
+        /// <summary>
+        /// ...or farther than this: 40 since fork v21.1 (PLAN-BUILD-21.1.md C3), the Aggressive leash's default, since a leg against an
+        /// enemy farther than that runs into the leash anyway; up to build 21 it was 150, and 5 of the 16 legs of the build 20 Labs raid
+        /// timed out against enemies 35-62 m away.
+        /// </summary>
+        public float FlankMaxEnemy = 40f;
+
+        /// <summary>
+        /// Fork v21.1 (C2): a flank point needs a walk of at most this many times its straight distance from the bot. Up to build 21
+        /// the limit was the larger of 2.2 times the bot's distance to the enemy and that distance plus 40 m.
+        /// </summary>
+        public float FlankMaxDetour = 1.6f;
+
+        /// <summary>
+        /// ...and never more than this (m). Bots walked about 4 m/s on the build 20 Labs raid's timed-out legs (59 m in 15 s), so 30 m
+        /// is about 8 s, inside FlankTimeoutSeconds.
+        /// </summary>
+        public float FlankMaxPath = 30f;
+
+        /// <summary>
+        /// Fork v21.1 (C2): a flank point loses this much score per metre of walk (up to build 21 it was 0.01), so 20 m of extra walk
+        /// costs 1 point, half a spot's waist-high cover (C2Nav.ScoreCover's +2).
+        /// </summary>
+        public float FlankLengthCost = 0.05f;
     }
 
     /// <summary>Per-bot order state. Main thread only.</summary>

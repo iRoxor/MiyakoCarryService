@@ -23,21 +23,31 @@ using System;
 
 namespace MiyakoCarryService.Client.C2Sain.Core
 {
-    /// <summary>What a guard plan was made for: the contact report it faces (0 for none) and how many bots it posts.</summary>
+    /// <summary>
+    /// What a guard plan was made for: the contact report it faces (0 for none), how many bots it posts and, since fork v22, which of
+    /// them (AreaBook.Roster: bots holding a Go To or Hold Position area are left out, and one leaving or joining an area can change
+    /// which bots are posted without changing their number).
+    /// </summary>
     public readonly struct PlanKey : IEquatable<PlanKey>
     {
         public readonly int ReportId;
         public readonly int BotCount;
+        public readonly int Roster;
 
-        public PlanKey(int reportId, int botCount)
+        /// <summary>Builds the key a plan is made for. No side effects.</summary>
+        /// <param name="reportId">The contact report the plan faces (0 for none).</param>
+        /// <param name="botCount">How many bots the plan posts.</param>
+        /// <param name="roster">AreaBook.Roster when the plan was made (0 before fork v22 or with no areas); it changes each time a bot joins or leaves an area.</param>
+        public PlanKey(int reportId, int botCount, int roster = 0)
         {
             ReportId = reportId;
             BotCount = botCount;
+            Roster = roster;
         }
 
         public bool Equals(PlanKey other)
         {
-            return ReportId == other.ReportId && BotCount == other.BotCount;
+            return ReportId == other.ReportId && BotCount == other.BotCount && Roster == other.Roster;
         }
 
         public override bool Equals(object obj)
@@ -47,7 +57,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
 
         public override int GetHashCode()
         {
-            return ReportId * 397 ^ BotCount;
+            return (ReportId * 397 ^ BotCount) * 397 ^ Roster;
         }
     }
 

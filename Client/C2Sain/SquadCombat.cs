@@ -5,7 +5,9 @@
 // ticks it (outside SAIN's own code, because it hands sightings to SAIN, which adds enemy records); TeamModes.MarkHostile records
 // attacks in it and ContactReports (through TeamModes.ReportContact) the player's marks; TeamModes.GetGuardPost asks where a guard
 // plan should face; EngageTactics reads the target and holds the flank turn; SainSelectEnemyPatch asks ForcedEnemy, ten times a
-// second per carry bot. The rules are in Core/SquadFocus.cs and Core/FlankTurn.cs. Main thread only.
+// second per carry bot. The rules are in Core/SquadFocus.cs and Core/FlankTurn.cs. Since fork v22 a bot holding a Go To or Hold
+// Position area gets the target only within its fight radius of the area's anchor (not the player), and once every bot holds an
+// area the choice ranks enemies by distance to the nearest anchor (Core/AreaHold.cs). Main thread only.
 //
 // Log lines with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py):
 //   focus: squad target <enemy> (<reason>), <N> m from you; was <enemy|none>
@@ -56,6 +58,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>Scratch lists for one choice; main thread only, cleared after use.</summary>
         private static readonly Dictionary<string, Gathered> _gathered = new();
         private static readonly List<FocusCandidate> _candidates = new();
+        private static readonly List<V3> _anchors = new();
 
         private static McsMgr McsMgr => field ??= MgrAccessor.Get<McsMgr>();
 
@@ -164,7 +167,7 @@ namespace MiyakoCarryService.Client.C2Sain
             var data = botOwner.GetMcsBotPlayerData();
             var lead = data?.McsAILeadPlayer;
             var player = data?.LeadPlayer;
-            if (player == null || !TeamModes.TryGetSquad(lead, out var combat, out var defend, out var defending))
+            if (player == null || !TeamModes.TryGetSquad(lead, botOwner, out var combat, out var defend, out var defending))
             {
                 return null;
             }
@@ -194,7 +197,9 @@ namespace MiyakoCarryService.Client.C2Sain
                     pickKnown.HasValue ? Vector3.Distance(botOwner.Position, pickKnown.Value) : float.PositiveInfinity,
                     pick.TimeSinceLastKnownUpdated, combat.Attacks.SinceHitThisBot(botId, pickId, Time.time), Settings);
             }
-            return SquadHookRules.ShouldOverride(wanted, pickId, true, Vector3.Distance(known.Value, player.Position),
+            // Fork v22: the fight radius measures from the anchor of the area a bot holds, if any, not the player.
+            var centre = AreaRules.Centre(data.Fork.Area, ToV3(player.Position));
+            return SquadHookRules.ShouldOverride(wanted, pickId, true, Vector3.Distance(known.Value, new Vector3(centre.X, centre.Y, centre.Z)),
                 EngageTactics.FightRadius(stance), keep, Settings) ? target : null;
         }
 
@@ -241,6 +246,22 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
             }
 
+            // Fork v22: enemies are ranked by distance to the player while any bot follows them; once every bot holds an area, by
+            // distance to the nearest area's anchor (AreaRules.TargetDistance).
+            var anyFollowing = false;
+            _anchors.Clear();
+            foreach (var member in members)
+            {
+                var area = member.GetMcsBotPlayerData()?.Fork.Area;
+                if (area == null)
+                {
+                    anyFollowing = true;
+                }
+                else
+                {
+                    _anchors.Add(area.Anchor);
+                }
+            }
             foreach (var pair in _gathered)
             {
                 var gathered = pair.Value;
@@ -249,7 +270,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 {
                     Id = pair.Key,
                     Class = SquadFocusRules.Classify(Attacks.SinceShotAtYou(pair.Key, now), sinceReport, Attacks.SinceHitBot(pair.Key, now), gathered.SeenAge, Settings),
-                    Distance = Vector3.Distance(player.Position, gathered.Position),
+                    Distance = AreaRules.TargetDistance(ToV3(gathered.Position), ToV3(player.Position), anyFollowing, _anchors),
                     Alive = IsAlive(gathered.Enemy),
                 });
             }

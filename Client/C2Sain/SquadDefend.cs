@@ -1,13 +1,16 @@
 // SquadDefend.cs -- fork v19: the Unity side of Defend Me in a fight (the plan's G): what each bot saw or heard, the help calls and
-// group contacts (rules in Core/DefendHelp.cs), the helpers' support spots, their voice lines and the "defend:" log lines.
+// group contacts (rules in Core/DefendHelp.cs), the helpers' support spots, their voice lines and the "defend:" log lines. Since fork
+// v22 a held Go To or Hold Position area runs the same rules among its own members, around its anchor instead of the player.
 //
-// Owner: one SquadDefend per player squad, held by TeamModes' squad entry. Callers: TeamModes.Pump ticks it while the squad has a
-// Defend Me zone and stops it otherwise; TeamModes.GetDefendPost asks it for a helper's support spot and whether a group contact is
-// on; DecisionPolicy and EngageTactics (through TeamModes.TryGetHold) ask whether a bot is under the Defend Me hold and around
-// which spot; SquadCombat.ForcedEnemy asks a bot's role and the caller's target. Writes the bots' SAIN enemy records (a helper gets
-// a squadmate sighting of its caller's target) and says voice lines. Main thread only.
+// Owner: one SquadDefend per player squad for Defend Me, held by TeamModes' squad entry, and (fork v22) one per held area, held by
+// that area's state (TeamModesAreas.cs). Callers: TeamModes.Pump ticks the squad's while it has a Defend Me zone and stops it
+// otherwise, and ticks an area's while it is held; TeamModes.GetDefendPost and GetAreaPost ask it for a helper's support spot and
+// whether a group contact is on; DecisionPolicy and EngageTactics (through TeamModes.TryGetHold) ask whether a bot is under the hold
+// and around which spot; SquadCombat.ForcedEnemy asks a bot's role and the caller's target. Writes the bots' SAIN enemy records (a
+// helper gets a squadmate sighting of its caller's target) and says voice lines. Main thread only.
 //
-// Log lines with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py):
+// Log lines with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py).
+// A held area's lines start "area help:" instead of "defend:", with the same words after it:
 //   defend: <caller> calls for help (<N> enemies in its sector); <helper> is coming
 //   defend: <helper> is no longer needed by <caller>: <why>
 //   defend: <helper> is back at its spot
@@ -52,6 +55,15 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>The help rules.</summary>
         public readonly DefendHelp Help = new();
 
+        /// <summary>Fork v22: true for a held area's help state, whose log lines start "area help:" instead of "defend:".</summary>
+        private readonly bool _area;
+
+        /// <summary>Creates a help state: the squad's Defend Me one, or (fork v22, <paramref name="area"/>) a held area's.</summary>
+        public SquadDefend(bool area = false)
+        {
+            _area = area;
+        }
+
         private readonly Dictionary<string, Support> _support = new();
         private readonly Dictionary<string, string> _callerTargets = new();
 
@@ -88,16 +100,16 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// Whether the Defend Me hold applies to a bot and around which spot: a bot holding its Defend spot (the player's position
-        /// when the plan gave it none), or a helper that has not yet reached its support spot. Not in a group contact, and not a
-        /// helper that has arrived. Records a helper's arrival.
+        /// Whether the Defend Me hold applies to a bot and around which spot: a bot holding its Defend spot (the squad's centre
+        /// when the plan gave it none: the player under Defend Me, or, since fork v22, a held area's anchor), or a helper that has
+        /// not yet reached its support spot. Not in a group contact, and not a helper that has arrived. Records a helper's arrival.
         /// </summary>
         /// <param name="botOwner">The carry bot.</param>
-        /// <param name="defending">The squad has a Defend Me zone.</param>
-        /// <param name="ownPost">The bot's Defend plan post, or null.</param>
-        /// <param name="playerPos">The player's position.</param>
+        /// <param name="defending">The squad has a Defend Me zone, or the bot holds an area.</param>
+        /// <param name="ownPost">The bot's Defend plan or area plan post, or null.</param>
+        /// <param name="centre">The player's position, or (fork v22) the area's anchor.</param>
         /// <param name="anchor">The spot the hold is around.</param>
-        public bool TryGetHoldAnchor(BotOwner botOwner, bool defending, GuardPost ownPost, Vector3 playerPos, out Vector3 anchor)
+        public bool TryGetHoldAnchor(BotOwner botOwner, bool defending, GuardPost ownPost, Vector3 centre, out Vector3 anchor)
         {
             anchor = default;
             if (!defending)
@@ -108,7 +120,7 @@ namespace MiyakoCarryService.Client.C2Sain
             switch (RoleOf(id, true))
             {
                 case FocusRole.DefendHeld:
-                    anchor = ownPost?.Spot ?? playerPos;
+                    anchor = ownPost?.Spot ?? centre;
                     return true;
                 case FocusRole.DefendHelper:
                     if (!_support.TryGetValue(id, out var support) || support.Post == null || Help.HasArrived(id))
@@ -124,18 +136,19 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// A helper's support spot: 3-8 m from its caller in the caller's sector (GuardPlanner.PlanSupport), else a follow spot near the
-        /// caller. Picked once per Defend plan and caller; null when none was found (the helper then keeps its own spot) or the bot is
-        /// not helping. Writes "defend: no support spot ..." once for a failed search.
+        /// caller. Picked once per plan and caller; null when none was found (the helper then keeps its own spot) or the bot is
+        /// not helping. Writes "defend: no support spot ..." ("area help: ..." for an area) once for a failed search.
         /// </summary>
         /// <param name="helper">The helping bot.</param>
-        /// <param name="player">The squad's player.</param>
-        /// <param name="members">The squad's living carry bots.</param>
-        /// <param name="posts">The Defend plan's posts by bot id.</param>
-        /// <param name="planSerial">Changes when the Defend plan is made again.</param>
+        /// <param name="centre">The player's position, or (fork v22) the area's anchor: the support spot lies between it and the caller.</param>
+        /// <param name="look">The player's view direction, or the area's facing: kept clear.</param>
+        /// <param name="members">The squad's (or area's) living carry bots.</param>
+        /// <param name="posts">The plan's posts by bot id.</param>
+        /// <param name="planSerial">Changes when the plan is made again.</param>
         /// <param name="indoors">True inside the game's indoor zones.</param>
-        /// <param name="doors">Fork v21: the door zones around the player, or null (build 20's rules).</param>
-        public GuardPost SupportPost(BotOwner helper, Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors,
-            IReadOnlyList<Core.PlanDoor> doors)
+        /// <param name="doors">Fork v21: the door zones around the centre, or null (build 20's rules).</param>
+        public GuardPost SupportPost(BotOwner helper, Vector3 centre, Vector3 look, List<BotOwner> members, Dictionary<string, GuardPost> posts,
+            int planSerial, bool indoors, IReadOnlyList<Core.PlanDoor> doors)
         {
             var callerId = Help.CallerOf(helper.ProfileId);
             var caller = Find(members, callerId);
@@ -159,31 +172,35 @@ namespace MiyakoCarryService.Client.C2Sain
             GuardPost spot;
             using (ForkCost.Begin(CostKind.Defend))
             {
-                spot = GuardPlanner.PlanSupport(player.Position, player.LookDirection, callerPost, caller.Position, helper.Position, members.Count,
+                spot = GuardPlanner.PlanSupport(centre, look, callerPost, caller.Position, helper.Position, members.Count,
                     indoors, others, SUPPORT_MIN, SUPPORT_MAX, doors);
             }
             _support[helper.ProfileId] = new Support { PlanSerial = planSerial, Caller = callerId, Post = spot };
             if (spot == null && ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] defend: no support spot for {ForkLog.BotName(helper)} near {ForkLog.BotName(caller)}");
+                McsLogger.LogInfo(_area
+                    ? $"[{ForkLog.Tag}] area help: no support spot for {ForkLog.BotName(helper)} near {ForkLog.BotName(caller)}"
+                    : $"[{ForkLog.Tag}] defend: no support spot for {ForkLog.BotName(helper)} near {ForkLog.BotName(caller)}");
             }
             return spot;
         }
 
         /// <summary>
-        /// One tick while the squad defends, when due (every TICK_INTERVAL s): gathers each bot's recent sightings, runs
-        /// the help rules, speaks and logs what happened, gives each helper its caller's target (and a squadmate sighting of it) and
-        /// its support spot. Side effects: as listed.
+        /// One tick while the squad defends (or, fork v22, while an area is held), when due (every TICK_INTERVAL s): gathers each bot's
+        /// recent sightings, runs the help rules, speaks and logs what happened, gives each helper its caller's target (and a squadmate
+        /// sighting of it) and its support spot. Side effects: as listed.
         /// </summary>
         /// <param name="player">The squad's player.</param>
-        /// <param name="members">The squad's living carry bots.</param>
-        /// <param name="posts">The Defend plan's posts by bot id.</param>
-        /// <param name="planSerial">Changes when the Defend plan is made again.</param>
+        /// <param name="centre">What the sectors are bearings from: the player's position, or the area's anchor.</param>
+        /// <param name="look">The player's view direction, or the area's facing, kept clear by a support spot.</param>
+        /// <param name="members">The squad's (or area's) living carry bots.</param>
+        /// <param name="posts">The plan's posts by bot id.</param>
+        /// <param name="planSerial">Changes when the plan is made again.</param>
         /// <param name="indoors">True inside the game's indoor zones.</param>
         /// <param name="now">Game time in seconds.</param>
-        /// <param name="doors">Fork v21: the door zones around the player for a support spot, or null (build 20's rules).</param>
-        public void Tick(Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors, float now,
-            IReadOnlyList<Core.PlanDoor> doors)
+        /// <param name="doors">Fork v21: the door zones around the centre for a support spot, or null (build 20's rules).</param>
+        public void Tick(Player player, Vector3 centre, Vector3 look, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial,
+            bool indoors, float now, IReadOnlyList<Core.PlanDoor> doors)
         {
             if (now < _next)
             {
@@ -210,15 +227,15 @@ namespace MiyakoCarryService.Client.C2Sain
                 GatherSightings(member, player);
             }
 
-            var events = Help.Update(now, ToV3(player.Position), _bots, _sightings, _settings);
+            var events = Help.Update(now, ToV3(centre), _bots, _sightings, _settings);
             foreach (var e in events)
             {
                 Announce(e, members);
             }
-            UpdateHelpers(player, members, posts, planSerial, indoors, doors);
+            UpdateHelpers(player, centre, look, members, posts, planSerial, indoors, doors);
         }
 
-        /// <summary>Forgets the help state: Defend Me is over.</summary>
+        /// <summary>Forgets the help state: Defend Me is over (or the area ended).</summary>
         public void Stop()
         {
             Help.Reset();
@@ -263,7 +280,7 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>Speaks and logs one event of the help rules.</summary>
-        private static void Announce(DefendEvent e, List<BotOwner> members)
+        private void Announce(DefendEvent e, List<BotOwner> members)
         {
             var caller = Find(members, e.Caller);
             var helper = Find(members, e.Helper);
@@ -290,7 +307,7 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             if (line != null && ForkConfig.DebugLog?.Value == true)
             {
-                McsLogger.LogInfo($"[{ForkLog.Tag}] defend: {line}");
+                McsLogger.LogInfo(_area ? $"[{ForkLog.Tag}] area help: {line}" : $"[{ForkLog.Tag}] defend: {line}");
             }
         }
 
@@ -299,8 +316,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// the helper's SAIN as a squadmate sighting (with "Combat: fight as one" on), as soon as someone has seen or heard it in the
         /// last SightWindow s, and its support spot (which arrival is measured against).
         /// </summary>
-        private void UpdateHelpers(Player player, List<BotOwner> members, Dictionary<string, GuardPost> posts, int planSerial, bool indoors,
-            IReadOnlyList<Core.PlanDoor> doors)
+        private void UpdateHelpers(Player player, Vector3 centre, Vector3 look, List<BotOwner> members, Dictionary<string, GuardPost> posts,
+            int planSerial, bool indoors, IReadOnlyList<Core.PlanDoor> doors)
         {
             foreach (var member in members)
             {
@@ -326,7 +343,7 @@ namespace MiyakoCarryService.Client.C2Sain
                         _handedOver[id] = target;
                     }
                 }
-                var support = SupportPost(member, player, members, posts, planSerial, indoors, doors);
+                var support = SupportPost(member, centre, look, members, posts, planSerial, indoors, doors);
                 if (support != null)
                 {
                     Help.NoteHelper(id, Vector3.Distance(member.Position, support.Spot), _settings.HoldRadius);

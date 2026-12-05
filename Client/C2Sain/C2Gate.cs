@@ -3,14 +3,17 @@
 // layers survive MCS's layer stripping.
 //
 // Called from McsBrainLayer.IsActive and LayerUtils.McsRemoveNonKeepLayers; BeginRecall is called by the Break off
-// and Regroup commands (CommandMgr). Writes BotForkState.C2Active / C2Reason. Since fork v17 it also runs the bot's
-// recall (Core/BreakOff.cs): it keeps the C2 layer in charge while the bot is recalled, ends the recall on arrival or
-// when the bot stops making progress (starting the chase leash's no-chase grace, RecallRules.OnEnd), cancels it when
-// another command gives the bot a task, and begins a Leash recall for a bot that has been beyond its stance's fight
-// radius for 3 s while the squad fights (Core/LeashRules.cs LeashPull; since fork v19, before it an Aggressive bot beyond
-// its leash range for 2 s in any mode), whatever layer has the bot. While an Aggressive bot walks a flank leg,
-// the Guard layer keeps it whatever the squad's mode (EngageTactics.OnFlankLeg; before fork v11 any running Engage
-// order did). With "Debug: diagnostic log" on it writes the "recall:" lines. Reads and writes no files.
+// and Regroup commands (CommandMgr), and McsGuardLayer uses NeedsHeal for a held area's bot. Writes BotForkState.C2Active
+// / C2Reason. Since fork v17 it also runs the bot's recall (Core/BreakOff.cs): it keeps the C2 layer in charge while the
+// bot is recalled, ends the recall on arrival or when the bot stops making progress (starting the chase leash's no-chase
+// grace, RecallRules.OnEnd), cancels it when another command gives the bot a task, and begins a Leash recall for a bot
+// that has been beyond its stance's fight radius for 3 s while the squad fights (Core/LeashRules.cs LeashPull; since fork
+// v19, before it an Aggressive bot beyond its leash range for 2 s in any mode), whatever layer has the bot. While an
+// Aggressive bot walks a flank leg, the Guard layer keeps it whatever the squad's mode (EngageTactics.OnFlankLeg; before
+// fork v11 any running Engage order did). Since fork v22 a bot holding a Go To or Hold Position area (BotForkState.Area)
+// counts as on a command of its own, is left to the Guard layer in every squad mode but Combat ("holding an area"; its
+// healing happens there too), and its distances here are measured from the area's anchor.
+// With "Debug: diagnostic log" on it writes the "recall:" lines. Reads and writes no files.
 //
 // Layer stack on a carry bot after injection:
 //   200 C2 (McsBrainLayer)      -- this gate's verdict
@@ -134,19 +137,23 @@ namespace MiyakoCarryService.Client.C2Sain
                 return true;
             }
 
-            if (SainBridge.GetSain(botOwner) == null)
+            var fork = data.Fork;
+            var mode = TeamModes.Get(data.McsAILeadPlayer)?.Mode ?? TeamMode.C2;
+            // Fork v22: a bot holding a Go To or Hold Position area is left to the Guard layer in every squad mode but Combat.
+            var area = fork.Area;
+            if (SainBridge.GetSain(botOwner) == null && (area == null || mode == TeamMode.Combat))
             {
                 reason = "no SAIN";
                 return true;
             }
 
-            var fork = data.Fork;
             var now = Time.time;
-            var distance = Vector3.Distance(botOwner.Position, data.LeadPlayer.Position);
+            // Fork v22: an area bot's distance rules (the leash pull, a flank leg's range) measure from its area's anchor.
+            var centre = AreaRules.Centre(area, FollowWatch.ToV3(data.LeadPlayer.Position));
+            var distance = Vector3.Distance(botOwner.Position, new Vector3(centre.X, centre.Y, centre.Z));
             var radius = EngageTactics.FightRadius(EngageTactics.CurrentStance(fork));
             var hasRadius = radius > 0f && !float.IsPositiveInfinity(radius);
-            var ownJob = data.HasAnyIntent(C2TaskIntents);
-            var mode = TeamModes.Get(data.McsAILeadPlayer)?.Mode ?? TeamMode.C2;
+            var ownJob = data.HasAnyIntent(C2TaskIntents) || area != null;
 
             if (fork.BreakOff.Active)
             {
@@ -188,6 +195,12 @@ namespace MiyakoCarryService.Client.C2Sain
             if (EngageTactics.OnFlankLeg(botOwner, data, now, distance))
             {
                 reason = "flanking";
+                return false;
+            }
+
+            if (area != null && mode != TeamMode.Combat)
+            {
+                reason = AreaRules.GATE_REASON;
                 return false;
             }
 
@@ -319,8 +332,8 @@ namespace MiyakoCarryService.Client.C2Sain
             }
         }
 
-        /// <summary>Same test upstream MCS uses before choosing its heal logic.</summary>
-        private static bool NeedsHeal(BotOwner botOwner)
+        /// <summary>Same test upstream MCS uses before choosing its heal logic. Also read by McsGuardLayer for a held area's bot.</summary>
+        internal static bool NeedsHeal(BotOwner botOwner)
         {
             var medecine = botOwner.Medecine;
             if (medecine == null)

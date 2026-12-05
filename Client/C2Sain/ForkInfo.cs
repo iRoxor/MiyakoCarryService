@@ -1475,15 +1475,150 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    harness's rooms are flat boxes), TeamModes' trace and reuse in the game, the alive-player lookup behind EnemyGone, how the
         ///    bots walk to outer posts and what they see from them; TEST-BUILD-21.1.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v21.1).
+        /// 22 (2026-12-05) Test build 22 (ForkVersion 22, ForkMinor 0): Go To Point and Hold Position hold an area the way Defend Me
+        ///    does and keep it when the player leaves, and Go To lands on the floor the player aimed at. Built on build 21.1 (commit
+        ///    80f058bb) from miyako-carry-service/PLAN-BUILD-22.md (the bot behavior session's plan of 2026-11-30).
+        ///    The user's request (2026-11-30): "update the "Go to" and "Hold position" commands to act as if a "Defend Me" area was
+        ///    placed, except it does not get removed when the player leaves its proximity. Normal operation will resume when the
+        ///    player sends a "Regroup", "Break off", "Defend Me", or a fresh "Go to" command."; "Sometimes the bots get directed to
+        ///    another floor if I point the command at a wall or an object. We may need to leave it to the bots' discretion where
+        ///    they think the best place patrol points/outposts will be as long as it satisfies the general area of where the player
+        ///    indicated. Usually I just want them to sit at a chokepoint like the Residential Unit area in The Labs - you may have
+        ///    seen it in the Raid Review already where they stood still for multiple minutes staring into space." Settled with the
+        ///    user: a team Hold Position anchors where the player stands, a member command gives one bot its own area, and no
+        ///    heatmap or precomputed data.
+        ///    Evidence (the code at 80f058bb and the build 20 Labs raid of 2026-11-29, Raid Review 159, evidence
+        ///    2026-11-29-build-20-labs):
+        ///    - Go To at about 04:32, then Hold Position from 04:46 to 11:33 (until a Regroup): all four bots stood on the ground floor
+        ///      in two pairs about 1 m apart, each walked 0.0-3.2 m in 6.7 minutes, and their views stayed frozen for 152-409 s
+        ///      (Mcs:HoldPositionCommand turns only toward a visible goal enemy, and the Guard layer never steered them).
+        ///    - A Go To gave each bot a spot of its own: a random 1-4 m offset on X and Z around the hit, a navmesh sample within 3 m
+        ///      kept within 2 m of the hit's height (a wall hit mid-storey admits the floor above and the floor below) and, failing
+        ///      that, a sample with no height filter at all, then 2 m toward the bot (Tools.GetPosNearTarget). Each bot rolled its own
+        ///      offset, so one order could split a squad across floors.
+        ///    - Go To and Hold Position were per-bot intents that any command cleared and nothing else ended (combat, a teleport and
+        ///      death did not); Defend Me, a squad zone, ended 5 m from its anchor.
+        ///    Changed (rules in Core/AreaHold.cs and Core/GoToResolve.cs, which the logic harness drives; the game side in
+        ///    AreaOrders.cs and TeamModesAreas.cs):
+        ///    A. Held areas ("Commands: Go To and Hold Position hold an area", default on; off is build 21.1's per-bot spots).
+        ///       - An area (AreaBook, one per squad) has an id, an anchor on the navmesh, a facing yaw, its origin, its members and its
+        ///         time; each bot's fork state names the area it holds. A team order makes ONE area for the bots that receive it (bots
+        ///         excluded from commands are skipped as before; MCS runs a team order's handler bot by bot, so the bots that arrive
+        ///         within 0.5 s with the same origin and aimed point join the same area). A member order makes an area for that bot
+        ///         alone. A bot that joins an area leaves the one it held; a team order also ends Defend Me when no living bot is left
+        ///         following.
+        ///       - The anchor: a Go To's resolved point (B); a team Hold Position where the player stands; a member Hold Position
+        ///         where that bot stands, snapped to the walkable ground (refused with "Can't get there." when none is near or when no
+        ///         complete path leads to it from the player). The facing: a Go To from the player toward the anchor, a team Hold
+        ///         Position the player's view, a member Hold Position the bot's view.
+        ///       - The plan: GuardPlanner.PlanArea is PlanDefend around the anchor facing that way, in one frame: the ring 3-5 m
+        ///         out, outer posts past nearby ways in, "Defend Me: bots kept beside you" meaning beside the anchor, shifts and help
+        ///         calls among the area's own bots (a SquadDefend of its own), its own door zones, and the ways in from build 21.1's
+        ///         kept analysis when it was traced within 4 m (3D) and 1.5 m of height of the anchor, else a trace started at the
+        ///         anchor under "Guard: planning time per frame". Indoors is judged at the anchor. The plan is made again when a bot
+        ///         joins or leaves, a contact report or group contact within 40 m of the anchor starts or ends, the ways in arrive or
+        ///         "bots kept beside you" changes; never because the player moved.
+        ///       - Steering: C2Gate steps aside for an area bot in every squad mode but Combat (reason "holding an area"; in Combat
+        ///         SAIN has it as for every bot). McsGuardLayer asks TeamModes.GetAreaPost before any other post, walks there (a walk
+        ///         check once a second, 30 m hops, sprinting from more than 15 m away), says "OnPosition" at its first arrival and
+        ///         watches with the Guard layer's scan, never with Mcs:HoldPositionCommand. The bot keeps MCS's ShouldHoldPosition
+        ///         intent so every "on a command of its own" test holds for it (C2Gate, MovePolicy, ReachWatch, the doorway rules).
+        ///         The Guard layer also runs MCS's HealLogic for a hurt area bot out of combat: SAIN makes no decision without an enemy
+        ///         (BotDecisionManager.getDecision, read from the game's IL), so nothing else would heal it.
+        ///       - Fights: the Defend hold applies around each bot's own post ("Defend Me: hold radius", with the Freeze window and
+        ///         then the watch); the hold rule that stood a holding bot still is off for an area bot.
+        ///       - Every rule that measured distance to the player now measures to the anchor or is off. Fight radius: the veto on
+        ///         chase destinations and cover moves measures from the anchor; the recall never applies (an order ends an area, so
+        ///         an area bot is on its own job). Aggressive leash: chase and cover limits and flank legs' range and spot limit
+        ///         measure from the anchor; the pull never applies. The squad's shared target ranks by the player's distance while
+        ///         any living bot follows, else by the anchor nearest the enemy; the SAIN target hook's radius measures from the anchor.
+        ///         Defend Me help: sectors and support spots are at the anchor. A contact report, threat, sighting or heard sound
+        ///         turns an area bot, and re-plans its area, only within 40 m of the anchor. MCS's follow branch (Mcs:TooFar and
+        ///         Mcs:TooClose) cannot run for an area bot, and McsBaseLayer's cover search and GetMcsLeadPlayerPos (the end of a hold)
+        ///         use the anchor. ReachWatch skips the catch-up teleport (busy) and puts a stranded area bot back near its post,
+        ///         never at the player. MCS's four 30 s auto-teleports (EndGoToPoint, EndFollowWalk, EndEscortToPointByWay,
+        ///         EndGoToProtect) never move an area bot. MovePolicy never copies the player's pose for it.
+        ///       - How an area ends: a team Regroup, Break off or Defend Me for its bots; a fresh team Go To or Hold Position; for one
+        ///         bot, a member Regroup, Break off, Go To or Hold Position or any other command that clears its intents (Force
+        ///         Teleport, an escort, Clear Area, the loot and proxy tasks, Drop Target Loot, the player's extraction, On Your Own),
+        ///         found by an intent-reset counter read around each handler (CommandUtils.Execute); a bot that dies leaves; the last
+        ///         one leaving ends it. Never by distance, by combat or by time. A refused order clears nothing, so the area stays.
+        ///       - A bot with no complete path to its post (or to the anchor) on 5 checks a second apart says "Can't get there.",
+        ///         leaves the area and follows the player again; an order whose anchor has no complete path from the player is
+        ///         refused the same way.
+        ///    B. Go To lands on the floor aimed at (Core/GoToResolve.cs; once per order, with the setting on or off). A hit on a floor
+        ///       (surface normal Y at least 0.7) takes the navmesh point within 0.5 m of it and at most 0.3 m above it. Any other hit
+        ///       (a wall, a door, an object, a ceiling) steps back along the ray toward the player (0.5 m, then 1-6 m, never past the
+        ///       eye), casts down 3 m for the floor and takes the navmesh point within 1 m of it that is no more than 0.5 m below it
+        ///       and no more than 0.3 m above the aimed point; no navmesh sample is taken outside those bands. No point, or no complete
+        ///       path from the player to it, refuses the order ("Can't get there."). With the setting on the area's plan picks every
+        ///       post (no per-bot random spot); off, each bot's own spot is MCS's random offset around the resolved point, kept within
+        ///       1.5 m of its height (else the point itself).
+        ///    C. The stamp reads v22 (ForkMinor 0, which it leaves out): "[C2/SAIN fork v22 mm:ss.s]". SETTINGS_VERSION 21 (no default
+        ///       moved; it marks the build that added the setting). The texts of the settings that speak of you, Defend Me or the
+        ///       stranded-bot rule now say what an area bot does.
+        ///    Beyond the plan (the bot behavior session should look at them):
+        ///    - Threat range: a contact report, threat, sighting or heard sound concerns an area only within 40 m of its anchor (the
+        ///      range Defend Me help already counts an enemy for; not measured for areas). Without it an area 200 m away would turn
+        ///      toward and re-plan for whatever the player reports.
+        ///    - The squad's shared target ranks by distance to the nearest anchor when every living bot holds an area (the player is
+        ///      then nobody's concern), else by distance to the player as before.
+        ///    - A team order removes from their earlier areas, and from Defend Me, only the bots that receive it; a bot excluded from
+        ///      commands keeps its own. Defend Me ends when no living bot is left following.
+        ///    - Go To's step back is 0.5 m, then 1-6 m in 1 m steps, never past the eye (the plan said "1 m steps up to 6 m").
+        ///    - "Failed paths" are walk checks once a second (MCS refreshes a Go To's path once a second), 5 in a row.
+        ///    - The plan is also made again when "bots kept beside you" changes; the walk goes in 30 m hops as the Guard layer's does.
+        ///    - New words: the post kind "area", the log prefixes "area shift for <bot>:" and "area help:", and the plan header's note
+        ///      "; distances and views from the area's anchor" (its "from you" words mean the anchor).
+        ///    Seen, not changed:
+        ///    - An area bot that hears something while the rest of the squad follows can raise the follow alert at the player
+        ///      (HeardWatch); a fight with one far-off area bot puts the whole squad, followers too, in Combat (the squad's mode is
+        ///      the player's).
+        ///    - With the setting off, McsGuardLayer still never checks ShouldHoldPosition or ShouldGoToPoint, so a holding bot could
+        ///      still be walked to a guard post in a fight when SAIN has no decision for it (Reactive or Passive turning every
+        ///      decision to None). Not seen in a raid; the code still allows it. An area bot holds its own post there.
+        ///    Diagnostics (diagnostic log; both tools print a Build 22 section; older logs print as before):
+        ///    - "area: <bots> hold an area at (x, y, z), <d> m from you (go to|hold position); area <id>", "area: <bot> left the area
+        ///      (<reason>); area <id>", "area: ended (<reason>); area <id>" and "area: hold position refused: <why>"; the area's ways
+        ///      in: "area: kept the ways in near area <id> (<d> m from its anchor)", "area: no ways in known at area <id>, tracing",
+        ///      "area: traced the ways in at area <id>: <n> way(s) in; <timing>", "area: could not trace the ways in at area <id>".
+        ///    - "go to: aimed at <floor|wall|ceiling> [<collider>] (x, y, z), resolved to (x, y, z) on the floor below it (<d> m down)"
+        ///      with "; stepped back <s> m" where it did, or "..., refused: <why>".
+        ///    - "area plan for <player>'s area <id>: ..." in the Defend plan's format with its "plan timing:" line, and "area shift
+        ///      for <bot>: ...", "area help: ...".
+        ///    - "reach: <bot> was off the walkable ground for <n> s at (...); teleported to its area post, <k> m away".
+        ///    Records: no log line removed or repurposed; the new words are added. Schema-visible: area bots are steered by the Guard
+        ///    layer ("holding an area" in the brain lines), so a bot's brain reason differs from a Hold Position's before.
+        ///    Pooling:
+        ///    - Does NOT pool with v21.1 or earlier: anything measured while bots hold a Go To or a Hold Position (placement, frozen
+        ///      views, fights at the area, doorway runs, the Go To's landing floor).
+        ///    - POOLS with v21.1 UNRESTRICTED: everything else (Defend Me itself is unchanged, and so are following, guarding,
+        ///      recalls, the stances and the squad's fights away from an area).
+        ///    Falsifiers (written before any v22 raid):
+        ///    - The area holds: an "area: ended" or "left the area" line with a reason that is not one of the orders or events the
+        ///      list above names; an area bot teleported to the player or found following the player without such a line; an area bot
+        ///      recalled by the fight radius or the leash while the player is far away.
+        ///    - Go To's floor: a resolved point more than 1 m above or below the floor found under the aimed point; an area post
+        ///      whose height is more than 1.5 m from its anchor's; the user seeing the squad go to another floor.
+        ///    - No staring, no piling: an area bot outside a fight with a frozen view of 8 s or more; two area bots within 1 m of each
+        ///      other for 10 s or more (the raid 159 pairs).
+        ///    - Cost: an area plan whose one frame takes 3 ms or more.
+        ///    - The user: bots not setting up where they pointed, leaving their area, or crowding one spot.
+        ///    Errors: any exception naming AreaHold, GetAreaPost, the Go To resolver or the area plan.
+        ///    Gates that cannot see the game (what the harnesses do not reach): the physics casts and navmesh samples against real
+        ///    walls, doors and stairs (the harness scripts its floors), whether the bots walk to and hold their posts, how SAIN
+        ///    behaves around a holding bot in a fight, the Guard layer's healing of an area bot, the four auto-teleport guards, a Fika
+        ///    client's order reaching the host, and the voice lines; TEST-BUILD-22.md lists what to watch for.
+        ///    Measured: nothing yet (no raid has run v22).
         /// </summary>
-        public const int ForkVersion = 21;
+        public const int ForkVersion = 22;
 
         /// <summary>
         /// The minor part of the behaviour version, added for build 21.1 (the user's numbering, 2026-11-30): a build numbered under
         /// ForkVersion raises it; a new ForkVersion sets it back to 0, which the stamp leaves out. Changelog entries are at
         /// <see cref="ForkVersion"/>.
         /// </summary>
-        public const int ForkMinor = 1;
+        public const int ForkMinor = 0;
 
         /// <summary>Short label used in logs and the overlay: "C2/SAIN fork v21.1" (Core/VersionStamp.cs).</summary>
         public static readonly string Label = VersionStamp.Label(ForkVersion, ForkMinor);

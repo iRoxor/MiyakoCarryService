@@ -260,9 +260,9 @@ namespace MiyakoCarryService.Client.Mgrs
             menu.RegisterCommand(C2Sain.ForkText.Get("McsFork/DefendMe Name"), "McsFork/DefendMe TargetName", ECommandType.DefendMe.ToString(), mcsBotPlayers, shouldCheckExclude: isTeam);
             menu.RegisterCommand(Locales.TEAMHOLDPOSITIONCOMMAND_NAME, Locales.TEAMHOLDPOSITIONCOMMAND_TARGETNAME, ECommandType.HoldPosition.ToString(), mcsBotPlayers, shouldCheckExclude: isTeam);
             menu.RegisterCommand(Locales.TEAMREGROUPCOMMAND_NAME, Locales.TEAMREGROUPCOMMAND_TARGETNAME, ECommandType.Regroup.ToString(), mcsBotPlayers, shouldCheckExclude: isTeam);
-            menu.RegisterCommand(Locales.TEAMGOTOPOINTCOMMAND_NAME, Locales.TEAMGOTOPOINTCOMMAND_TARGETNAME, ECommandType.GoToPoint.ToString(), mcsBotPlayers, resolver: () => Physics.Raycast(Singleton<GameWorld>.Instance.MainPlayer.InteractionRay,
-            out var hit, float.MaxValue, LayersMaskController.HighPolyWithTerrainMask)
-            ? new McsCommandContext { Position = hit.point, ShouldCheckExclude = isTeam } : null, shouldCheckExclude: isTeam);
+            // Fork v22: the resolver keeps the surface hit, so the order lands on the floor under the aimed point (C2Sain/AreaOrders.cs).
+            menu.RegisterCommand(Locales.TEAMGOTOPOINTCOMMAND_NAME, Locales.TEAMGOTOPOINTCOMMAND_TARGETNAME, ECommandType.GoToPoint.ToString(), mcsBotPlayers,
+            resolver: () => C2Sain.AreaOrders.AimGoTo(isTeam), shouldCheckExclude: isTeam);
             menu.RegisterCommand(Locales.TEAMFORCETELEPORTCOMMAND_NAME, Locales.TEAMFORCETELEPORTCOMMAND_TARGETNAME, ECommandType.Teleport.ToString(), mcsBotPlayers, shouldCheckExclude: isTeam);
         }
 
@@ -313,9 +313,8 @@ namespace MiyakoCarryService.Client.Mgrs
         {
             menu.RegisterCommand(Locales.HOLDPOSITIONCOMMAND_NAME, Locales.HOLDPOSITIONCOMMAND_TARGETNAME, ECommandType.HoldPosition.ToString(), mcsBotPlayers);
             menu.RegisterCommand(Locales.REGROUPCOMMAND_NAME, Locales.REGROUPCOMMAND_TARGETNAME, ECommandType.Regroup.ToString(), mcsBotPlayers);
-            menu.RegisterCommand(Locales.GOTOPOINTCOMMAND_NAME, Locales.GOTOPOINTCOMMAND_TARGETNAME, ECommandType.GoToPoint.ToString(), mcsBotPlayers, resolver: () => Physics.Raycast(Singleton<GameWorld>.Instance.MainPlayer.InteractionRay,
-            out var hit, float.MaxValue, LayersMaskController.HighPolyWithTerrainMask)
-            ? new McsCommandContext { Position = hit.point } : null);
+            menu.RegisterCommand(Locales.GOTOPOINTCOMMAND_NAME, Locales.GOTOPOINTCOMMAND_TARGETNAME, ECommandType.GoToPoint.ToString(), mcsBotPlayers,
+            resolver: () => C2Sain.AreaOrders.AimGoTo(false)); // Fork v22: as the team's
             menu.RegisterCommand(Locales.FORCETELEPORTCOMMAND_NAME, Locales.FORCETELEPORTCOMMAND_TARGETNAME, ECommandType.Teleport.ToString(), mcsBotPlayers);
         }
 
@@ -975,11 +974,19 @@ namespace MiyakoCarryService.Client.Mgrs
         {
             var mcsBotPlayer = ctx.McsBotPlayer;
             var botOwner = mcsBotPlayer.AIData.BotOwner;
-            var pos = Tools.GetPosNearTarget(ctx.Position.Value, botOwner);
-            if (!pos.HasValue)
+            // Fork v22: the order goes to the floor under the point aimed at, never another storey (C2Sain/AreaOrders.cs; refused with
+            // "Can't get there."). With "Commands: Go To and Hold Position hold an area" on, the bot holds an area there, planned and
+            // steered like Defend Me; off, it walks to its own spot near that point, on its floor.
+            if (!C2Sain.AreaOrders.TryResolveGoTo(ctx, botOwner, out var point))
             {
                 return;
             }
+            if (C2Sain.AreaOrders.Enabled)
+            {
+                C2Sain.AreaOrders.HoldAt(ctx, botOwner, point);
+                return;
+            }
+            var pos = C2Sain.AreaOrders.SpotNear(point, botOwner);
 
             botOwner.TalkMsg(new McsMsg
             {
@@ -993,7 +1000,7 @@ namespace MiyakoCarryService.Client.Mgrs
                 mcsBotPlayerData.SetIntent([Intents.ShouldFollowMe, Intents.ShouldKeepFormation], Intents.ShouldGoToPoint);
                 mcsBotPlayerData.MoveResetRequested = true;
                 mcsBotPlayerData.IsLooting = false;
-                mcsBotPlayerData.TargetPos = pos.Value;
+                mcsBotPlayerData.TargetPos = pos;
                 mcsBotPlayerData.ProxyTargetId = null;
             }
             botOwner.Mover._lastTimePosChanged = Time.time;
@@ -1004,6 +1011,13 @@ namespace MiyakoCarryService.Client.Mgrs
         {
             var mcsBotPlayer = ctx.McsBotPlayer;
             var botOwner = mcsBotPlayer.AIData.BotOwner;
+            // Fork v22: with "Commands: Go To and Hold Position hold an area" on, the bots hold an area where you stand (a team order)
+            // or where this bot stands (its own order), planned and steered like Defend Me (C2Sain/AreaOrders.cs).
+            if (C2Sain.AreaOrders.Enabled)
+            {
+                C2Sain.AreaOrders.HoldHere(ctx, botOwner);
+                return;
+            }
             botOwner.StopMove();
             var mcsBotPlayerData = botOwner.GetMcsBotPlayerData();
             if (mcsBotPlayerData != null)

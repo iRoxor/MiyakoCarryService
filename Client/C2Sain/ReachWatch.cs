@@ -9,12 +9,15 @@
 //   - for a bot 15 m or more from the player, and with FollowCatchUp above 0: whether it has a complete path to the walkable point
 //     nearest the player (C2Nav.TryNearestWalkable, C2Nav.TryCompletePath). A bot within 15 m costs nothing.
 // Then ReachState.Sample judges it. What comes back is carried out through BotTeleport: Snap (move to the walkable point within
-// 3 m), TeleportToPlayer (no walkable ground near and no fight) and CatchUp (could not reach the player for FollowCatchUp seconds).
+// 3 m), TeleportToPlayer (no walkable ground near and no fight; since fork v22 a bot holding a Go To or Hold Position area goes
+// back near its area spot instead, never to the player) and CatchUp (could not reach the player for FollowCatchUp seconds; never an
+// area bot, which counts as on a command of its own).
 // Bots that are dead, being healed, on a stationary weapon or riding the BTR (or whose player is) are not judged.
 // Writes: the bot's mover and position through BotTeleport, its fork state's Reach timers and MoveResetRequested (so the C2 layer
 // forgets its old walk target), its GoToSomePointData. With "Debug: diagnostic log" on it writes, to the BepInEx log:
 //   reach: <bot> was off the walkable ground for <N> s at (<x>, <y>, <z>); moved <M> m back onto it
 //   reach: <bot> was off the walkable ground for <N> s at (<x>, <y>, <z>); teleported to you, <K> m away
+//   reach: <bot> was off the walkable ground for <N> s at (<x>, <y>, <z>); teleported to its area post, <K> m away   (fork v22)
 //   teleport: catch-up: <bot> could not reach you for <N> s, <M> m away; landed <K> m from you
 // (read by .for-claude-to-reference/tools/mcs_follow_stats.py and mcs_fork_log_summary.py). Timed by "Timing: reach watch" (CostKind.ReachWatch).
 // Module state: the shared settings and the one-bot-per-frame gate, owned here; main thread only. Reads and writes no files.
@@ -127,7 +130,8 @@ namespace MiyakoCarryService.Client.C2Sain
 
             sample.InFight = TeamModes.Get(data.McsAILeadPlayer)?.Mode == TeamMode.Combat;
             sample.OnRecall = fork.BreakOff.Active && fork.BreakOff.Kind != RecallKind.Leash;
-            sample.Busy = data.HasAnyIntent(C2Gate.C2TaskIntents);
+            // Fork v22: a bot holding a Go To or Hold Position area is on a command of its own (no catch-up teleport).
+            sample.Busy = data.HasAnyIntent(C2Gate.C2TaskIntents) || fork.Area != null;
 
             var action = fork.Reach.Sample(now, sample, _settings);
             if (action == ReachAction.None)
@@ -145,6 +149,14 @@ namespace MiyakoCarryService.Client.C2Sain
                     AfterMove(botOwner, data, landed);
                     Log($"reach: {name} was off the walkable ground for {seconds:0} s at {FollowWatch.Place(botPos)}; moved {Vector3.Distance(botPos, landed):0.0} m back onto it");
                     break;
+                case ReachAction.TeleportToPlayer when fork.Area != null:
+                    // Fork v22: a stranded area bot is put back on the walkable ground near its area spot (or anchor), never at you.
+                    var spot = AreaSpot(fork);
+                    var fromSpot = Vector3.Distance(botPos, spot);
+                    landed = BotTeleport.Move(botOwner, data, C2Nav.TryNearestWalkable(spot, out var walkable) ? walkable : spot, now, false);
+                    AfterMove(botOwner, data, landed);
+                    Log($"reach: {name} was off the walkable ground for {seconds:0} s at {FollowWatch.Place(botPos)}; teleported to its area post, {fromSpot:0} m away");
+                    break;
                 case ReachAction.TeleportToPlayer:
                     landed = BotTeleport.Move(botOwner, data, BotTeleport.LandingNear(leadPos, name), now, false);
                     AfterMove(botOwner, data, landed);
@@ -156,6 +168,15 @@ namespace MiyakoCarryService.Client.C2Sain
                     Log($"teleport: catch-up: {name} could not reach you for {seconds:0} s, {sample.BotToPlayer:0} m away; landed {Vector3.Distance(landed, leadPos):0} m from you");
                     break;
             }
+        }
+
+        /// <summary>
+        /// Fork v22: where a stranded area bot goes back to: its area spot (the Guard layer's spot, picked since the bot joined the
+        /// area), else the area's anchor.
+        /// </summary>
+        private static Vector3 AreaSpot(BotForkState fork)
+        {
+            return fork.HasGuardSpot ? fork.GuardSpot : new Vector3(fork.Area.Anchor.X, fork.Area.Anchor.Y, fork.Area.Anchor.Z);
         }
 
         /// <summary>

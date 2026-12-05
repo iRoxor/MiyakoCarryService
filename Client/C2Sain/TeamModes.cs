@@ -49,6 +49,9 @@
 // the player (Core/DefendOverflow.cs), sending the others to posts outside the ways in; when none fit, it keeps every bot beside
 // the player and starts a trace (GuardPlanner.BeginAnalysis), which Pump runs in slices and which makes the Defend plan again once
 // done.
+// Since fork v22 each squad also has its held areas (Core/AreaHold.cs, AreaBook): a Go To or Hold Position makes the bots that
+// receive it hold an area, planned and steered like Defend Me around the area's anchor (TeamModesAreas.cs, the area half of this
+// class). A bot holding an area is left out of the guard and Defend plans, and an order that leaves no bot following ends Defend Me.
 // Reads and writes no files; with "Debug: diagnostic log" on it writes mode
 // changes, every guard and Defend plan (each bot's post, its cover and the bot's
 // path to it, from GuardPlanner.DescribePost, since fork v21 a "door zones:" line, then one line with the plan's timing: the
@@ -67,8 +70,8 @@ using UnityEngine;
 
 namespace MiyakoCarryService.Client.C2Sain
 {
-    /// <summary>Registry and ticker of per-squad modes. Main-thread only.</summary>
-    internal static class TeamModes
+    /// <summary>Registry and ticker of per-squad modes (and, since fork v22, held areas: TeamModesAreas.cs). Main-thread only.</summary>
+    internal static partial class TeamModes
     {
         /// <summary>Seconds between ticks of one squad's machine.</summary>
         private const float TICK_INTERVAL = 0.2f;
@@ -178,15 +181,22 @@ namespace MiyakoCarryService.Client.C2Sain
 
             /// <summary>Fork v21.1: no new trace before this Time.time (the last one kept nothing, or threw).</summary>
             public float TracePausedUntil = float.NegativeInfinity;
+
+            /// <summary>Fork v22: which bots hold which Go To or Hold Position area (Core/AreaHold.cs).</summary>
+            public readonly AreaBook Areas = new();
+
+            /// <summary>Fork v22: each held area's plan, help state, door zones, ways in and trace, by area id (TeamModesAreas.cs).</summary>
+            public readonly Dictionary<int, AreaState> AreaStates = new();
         }
 
         /// <summary>
-        /// A squad's guard or Defend plan: where it was made, under which report, for how many bots, and
-        /// each bot's post. A Defend plan's posts change as bots shift (GetDefendPost). Since fork v19 a guard plan facing the
-        /// squad's target carries the facing version as a negative ReportId; a Defend plan also remembers the group contact it was
-        /// made under (GroupVersion) and its serial number; Facing, when set, is the "facing ..." phrase of the plan's log header.
-        /// Since fork v21.1 a Defend plan also remembers the "bots kept beside you" it was made with (Kept), and is made again once
-        /// Stale (the ways in were traced).
+        /// A squad's guard or Defend plan (since fork v22 also a held area's): where it was made, under which report, for how many
+        /// bots, and each bot's post. A Defend or area plan's posts change as bots shift (GetDefendPost, GetAreaPost). Since fork v19
+        /// a guard plan facing the squad's target carries the facing version as a negative ReportId; a Defend plan also remembers the
+        /// group contact it was made under (GroupVersion) and its serial number; Facing, when set, is the "facing ..." phrase of the
+        /// plan's log header. Since fork v21.1 a Defend plan also remembers the "bots kept beside you" it was made with (Kept), and is
+        /// made again once Stale (the ways in were traced). Since fork v22 Roster is the squad's AreaBook.Roster a guard or Defend
+        /// plan was made under (bots holding areas are left out of it), or the area's own Version for an area's plan.
         /// </summary>
         private sealed class GuardPlanState
         {
@@ -198,6 +208,7 @@ namespace MiyakoCarryService.Client.C2Sain
             public string Facing;
             public int Kept;
             public bool Stale;
+            public int Roster;
             public readonly Dictionary<string, GuardPost> Posts = new();
         }
 
@@ -246,28 +257,33 @@ namespace MiyakoCarryService.Client.C2Sain
         /// Where guards should look: the squad's current threat (the engaged bot's goal enemy, or the
         /// player's attacker) if recent, else a contact report under 30 s old (15 s for an alert from a
         /// heard sound), else a sighting from the player's view under 10 s old, else a place where a carry
-        /// bot heard an unseen enemy under 8 s old. False when none of them is recent.
+        /// bot heard an unseen enemy under 8 s old. False when none of them is recent. Since fork v22, for a bot
+        /// holding an area, only a place within AreaHoldSettings.ThreatRange of the area's anchor counts
+        /// (AreaRules.Counts); the next in that order is taken instead.
         /// </summary>
-        public static bool TryGetThreat(McsAILeadPlayer lead, out Vector3 position)
+        /// <param name="lead">The player's MCS lead object.</param>
+        /// <param name="area">Fork v22: the asking bot's area, or null.</param>
+        /// <param name="position">Where to look.</param>
+        public static bool TryGetThreat(McsAILeadPlayer lead, HeldArea area, out Vector3 position)
         {
             var entry = GetEntry(lead);
             var now = Time.time;
-            if (entry != null && entry.HasThreat && now - entry.ThreatTime <= THREAT_MEMORY)
+            if (entry != null && entry.HasThreat && now - entry.ThreatTime <= THREAT_MEMORY && Counts(entry.ThreatPosition, area))
             {
                 position = entry.ThreatPosition;
                 return true;
             }
-            if (entry != null && entry.HasReport && now - entry.ReportTime <= entry.ReportMemory)
+            if (entry != null && entry.HasReport && now - entry.ReportTime <= entry.ReportMemory && Counts(entry.ReportPosition, area))
             {
                 position = entry.ReportPosition;
                 return true;
             }
-            if (entry != null && entry.HasSighting && now - entry.SightingTime <= SIGHTING_MEMORY)
+            if (entry != null && entry.HasSighting && now - entry.SightingTime <= SIGHTING_MEMORY && Counts(entry.SightingPosition, area))
             {
                 position = entry.SightingPosition;
                 return true;
             }
-            if (entry != null && entry.HasHeard && now - entry.HeardTime <= HEARD_MEMORY)
+            if (entry != null && entry.HasHeard && now - entry.HeardTime <= HEARD_MEMORY && Counts(entry.HeardPosition, area))
             {
                 position = entry.HeardPosition;
                 return true;
@@ -369,7 +385,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// Whether this guard should turn toward the squad's threat: only guards whose watch direction
         /// (BotForkState.GuardOutward) is within ThreatSectors.DEFAULT_HALF_WIDTH degrees of the threat,
         /// or the closest one when no guard's is (Core/Hearing.cs, ThreatSectors). Fork v7 turned every
-        /// guard toward it. Callers cache the answer for FACE_CHECK_INTERVAL s.
+        /// guard toward it. Callers cache the answer for FACE_CHECK_INTERVAL s. Since fork v22 the guards compared are
+        /// the bot's own group: its area's bots, or the bots holding no area.
         /// </summary>
         /// <param name="lead">The player's MCS lead object.</param>
         /// <param name="bot">The guard asking.</param>
@@ -381,7 +398,7 @@ namespace MiyakoCarryService.Client.C2Sain
             {
                 return true;
             }
-            FillMembers(player);
+            FillGroup(player, bot.GetMcsBotPlayerData()?.Fork.Area);
             _offsets.Clear();
             var me = -1;
             foreach (var member in _members)
@@ -589,13 +606,15 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// Fork v19: the squad's combat and Defend state without ticking or creating anything (the SAIN target hook runs inside
-        /// SAIN's decision loop). False when the squad is unknown.
+        /// SAIN's decision loop). False when the squad is unknown. Since fork v22, for a bot holding an area, the area's help state,
+        /// with <paramref name="defending"/> true.
         /// </summary>
         /// <param name="lead">The player's MCS lead object.</param>
+        /// <param name="bot">The carry bot asking.</param>
         /// <param name="combat">The squad's SquadCombat.</param>
-        /// <param name="defend">The squad's SquadDefend.</param>
-        /// <param name="defending">The squad has a Defend Me zone.</param>
-        public static bool TryGetSquad(McsAILeadPlayer lead, out SquadCombat combat, out SquadDefend defend, out bool defending)
+        /// <param name="defend">The squad's SquadDefend, or the bot's area's.</param>
+        /// <param name="defending">The squad has a Defend Me zone, or the bot holds an area.</param>
+        public static bool TryGetSquad(McsAILeadPlayer lead, BotOwner bot, out SquadCombat combat, out SquadDefend defend, out bool defending)
         {
             var player = lead?.McsLeadPlayer;
             if (player == null || !_entries.TryGetValue(player.ProfileId, out var entry))
@@ -606,6 +625,12 @@ namespace MiyakoCarryService.Client.C2Sain
                 return false;
             }
             combat = entry.Combat;
+            if (TryGetAreaState(entry, bot, out var held))
+            {
+                defend = held.Help;
+                defending = true;
+                return true;
+            }
             defend = entry.Defend;
             defending = entry.Machine.HasZone && entry.Machine.ZoneIsDefend;
             return true;
@@ -613,7 +638,8 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// Fork v19: whether the Defend Me hold applies to a bot, and the spot it is held around (SquadDefend.TryGetHoldAnchor with
-        /// the bot's Defend plan post). Does not tick the squad.
+        /// the bot's Defend plan post). Does not tick the squad. Since fork v22 a bot holding an area is under the same hold around
+        /// its area plan post (or the area's anchor).
         /// </summary>
         /// <param name="lead">The player's MCS lead object.</param>
         /// <param name="bot">The carry bot.</param>
@@ -627,6 +653,11 @@ namespace MiyakoCarryService.Client.C2Sain
                 return false;
             }
             GuardPost own = null;
+            if (TryGetAreaState(entry, bot, out var held))
+            {
+                held.Plan?.Posts.TryGetValue(bot.ProfileId, out own);
+                return held.Help.TryGetHoldAnchor(bot, true, own, ToUnity(held.Area.Anchor), out anchor);
+            }
             entry.DefendPlan?.Posts.TryGetValue(bot.ProfileId, out own);
             return entry.Defend.TryGetHoldAnchor(bot, entry.Machine.HasZone && entry.Machine.ZoneIsDefend, own, player.Position, out anchor);
         }
@@ -649,12 +680,13 @@ namespace MiyakoCarryService.Client.C2Sain
                 return null;
             }
 
-            FillMembers(player);
+            FillFollowers(entry, player);
             var plan = RefreshDefendPlan(entry, player);
             var fork = bot.GetMcsBotPlayerData()?.Fork;
             if (!entry.Defend.Help.GroupActive && entry.Defend.Help.CallerOf(bot.ProfileId) != null)
             {
-                var support = entry.Defend.SupportPost(bot, player, _members, plan.Posts, plan.Serial, IsIndoors(player), DoorsOf(entry, player));
+                var support = entry.Defend.SupportPost(bot, player.Position, player.LookDirection, _members, plan.Posts, plan.Serial,
+                    IsIndoors(player), DoorsOf(entry, player));
                 if (support != null)
                 {
                     _members.Clear();
@@ -713,9 +745,9 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// The squad's Defend plan, made again first when it is missing or out of date: the player moved DEFEND_REPLAN_MOVE m, a
-        /// report arrived or expired, a group contact started or ended (fork v19), the number of living bots changed, or (fork v21.1)
-        /// "bots kept beside you" changed or the ways in were traced. A new plan restarts every bot's shift timer. Expects _members to
-        /// hold the squad's living bots.
+        /// report arrived or expired, a group contact started or ended (fork v19), the number of living bots changed, (fork v21.1)
+        /// "bots kept beside you" changed or the ways in were traced, or (fork v22) a bot joined or left a held area. A new plan
+        /// restarts every bot's shift timer. Expects _members to hold the squad's living bots that hold no area.
         /// </summary>
         private static GuardPlanState RefreshDefendPlan(Entry entry, Player player)
         {
@@ -724,7 +756,8 @@ namespace MiyakoCarryService.Client.C2Sain
             var kept = ForkConfig.DefendKeepBeside?.Value ?? 2;
             var plan = entry.DefendPlan;
             if (plan != null && !plan.Stale && plan.Kept == kept && plan.ReportId == reportId && plan.GroupVersion == entry.Defend.Help.GroupVersion
-                && plan.BotCount == _members.Count && Vector3.Distance(plan.Anchor, player.Position) <= DEFEND_REPLAN_MOVE)
+                && plan.BotCount == _members.Count && plan.Roster == entry.Areas.Roster
+                && Vector3.Distance(plan.Anchor, player.Position) <= DEFEND_REPLAN_MOVE)
             {
                 return plan;
             }
@@ -770,7 +803,11 @@ namespace MiyakoCarryService.Client.C2Sain
         private static GuardPlanState MakeDefendPlan(Entry entry, Player player, Vector3? threat, int reportId, bool heard, string facing,
             IReadOnlyList<PlanDoor> doors, int kept)
         {
-            var state = new GuardPlanState { Anchor = player.Position, ReportId = reportId, BotCount = _members.Count, Facing = facing, Kept = kept };
+            var state = new GuardPlanState
+            {
+                Anchor = player.Position, ReportId = reportId, BotCount = _members.Count, Facing = facing, Kept = kept,
+                Roster = entry.Areas.Roster,
+            };
             var indoors = IsIndoors(player);
             var ways = WaysFor(entry, player, indoors, kept);
             var split = new DefendSplit { Bots = _members.Count, Kept = kept };
@@ -781,7 +818,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 posts = GuardPlanner.PlanDefend(player.Position, player.LookDirection, _members.Count, threat, indoors, doors, ways, kept, split);
             }
             clock.Stop();
-            AssignPosts(posts, state);
+            AssignPosts(_members, posts, state);
             // Fork v12: a Defend Me plan is still made in one frame; its timing line says how long that frame held.
             LogPlan("defend plan", player, indoors, posts, threat, heard, state, null,
                 SliceReport.Format(SliceStats.OneFrame(clock.Elapsed.TotalMilliseconds, PlanPhase.Spots)), doors, split.Text());
@@ -859,7 +896,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 return null;
             }
 
-            FillMembers(player);
+            FillFollowers(entry, player);
             var reportId = 0;
             var heard = false;
             Vector3? threat = null;
@@ -877,7 +914,7 @@ namespace MiyakoCarryService.Client.C2Sain
             }
 
             var at = player.Position;
-            var wanted = new PlanKey(reportId, _members.Count);
+            var wanted = new PlanKey(reportId, _members.Count, entry.Areas.Roster);
             var request = entry.Schedule.Request(wanted, new V3(at.x, at.y, at.z), Time.time, _scheduleSettings);
             if (request == PlanRequest.StartJob || request == PlanRequest.RestartJob)
             {
@@ -934,7 +971,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// 5 s; the exception goes to the BepInEx log at most once per 30 s. Writes the squad's plan in
         /// force; with the diagnostic log on, logs the new plan. Since fork v19 it also ticks each squad's
         /// shared target and Defend Me help (<see cref="TickSquad"/>); since fork v21.1 it also runs Defend Me's trace of the ways
-        /// in (<see cref="RunTrace"/>).
+        /// in (<see cref="RunTrace"/>); since fork v22 it writes the squad's "area:" lines and, in a frame in which neither the
+        /// Defend trace nor the guard job ran, gives one held area's trace its slice (<see cref="RunAreaTrace"/>).
         /// </summary>
         internal static void Pump()
         {
@@ -950,78 +988,91 @@ namespace MiyakoCarryService.Client.C2Sain
                 try
                 {
                     TickSquad(entry, now);
+                    FlushAreaEvents(entry);
                 }
                 catch (System.Exception e)
                 {
                     if (now - _lastSquadFaultLog > FAULT_LOG_INTERVAL)
                     {
                         _lastSquadFaultLog = now;
-                        McsLogger.LogError($"[{ForkLog.Tag}] squad tick (SquadCombat, SquadDefend) failed: {e}");
+                        McsLogger.LogError($"[{ForkLog.Tag}] squad tick (SquadCombat, SquadDefend, AreaHold) failed: {e}");
                     }
                 }
-                RunTrace(entry, now);
-
-                var job = entry.Job;
-                if (job == null)
+                var traced = RunTrace(entry, now);
+                var planned = RunGuardJob(entry, now);
+                if (!traced && !planned)
                 {
-                    continue;
-                }
-                try
-                {
-                    using (ForkCost.Begin(CostKind.Planner))
-                    {
-                        if (!entry.Schedule.HasJob)
-                        {
-                            entry.Job = null;
-                        }
-                        else if (entry.Schedule.IsIdle(now, _scheduleSettings))
-                        {
-                            entry.Schedule.AbandonJob();
-                            entry.Job = null;
-                        }
-                        else
-                        {
-                            _sliceSettings.BudgetMs = ForkConfig.PlannerBudgetMs?.Value ?? 3f;
-                            job.RunFrame(_sliceSettings);
-                            if (job.Done)
-                            {
-                                Deliver(entry, job, now);
-                            }
-                        }
-                    }
-                }
-                catch (System.Exception e)
-                {
-                    entry.Schedule.Faulted(now, _scheduleSettings);
-                    entry.Job = null;
-                    if (now - _lastFaultLog > FAULT_LOG_INTERVAL)
-                    {
-                        _lastFaultLog = now;
-                        McsLogger.LogError(e);
-                    }
+                    RunAreaTrace(entry, now);
                 }
             }
             _pumpEntries.Clear();
         }
 
         /// <summary>
+        /// Fork v12 (its own method since fork v22): gives the squad's guard plan job its slice of this frame and delivers it when
+        /// done; see <see cref="Pump"/>. True when a job ran this frame.
+        /// </summary>
+        private static bool RunGuardJob(Entry entry, float now)
+        {
+            var job = entry.Job;
+            if (job == null)
+            {
+                return false;
+            }
+            try
+            {
+                using (ForkCost.Begin(CostKind.Planner))
+                {
+                    if (!entry.Schedule.HasJob)
+                    {
+                        entry.Job = null;
+                        return false;
+                    }
+                    if (entry.Schedule.IsIdle(now, _scheduleSettings))
+                    {
+                        entry.Schedule.AbandonJob();
+                        entry.Job = null;
+                        return false;
+                    }
+                    _sliceSettings.BudgetMs = ForkConfig.PlannerBudgetMs?.Value ?? 3f;
+                    job.RunFrame(_sliceSettings);
+                    if (job.Done)
+                    {
+                        Deliver(entry, job, now);
+                    }
+                }
+            }
+            catch (System.Exception e)
+            {
+                entry.Schedule.Faulted(now, _scheduleSettings);
+                entry.Job = null;
+                if (now - _lastFaultLog > FAULT_LOG_INTERVAL)
+                {
+                    _lastFaultLog = now;
+                    McsLogger.LogError(e);
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
         /// Fork v21.1: gives Defend Me's trace of the ways in its slice of this frame (the planner's budget) while the squad has a
         /// Defend zone (it is dropped otherwise), and takes its result (DeliverTrace). A trace that throws is dropped, none starts for
-        /// DefendOverflowSettings.TracePause s, and the exception goes to the BepInEx log at most once per 30 s.
+        /// DefendOverflowSettings.TracePause s, and the exception goes to the BepInEx log at most once per 30 s. True when it ran.
         /// </summary>
-        private static void RunTrace(Entry entry, float now)
+        private static bool RunTrace(Entry entry, float now)
         {
             var trace = entry.Trace;
             if (trace == null)
             {
-                return;
+                return false;
             }
             try
             {
                 if (!(entry.Machine.HasZone && entry.Machine.ZoneIsDefend))
                 {
                     StopTrace(entry);
-                    return;
+                    return false;
                 }
                 using (ForkCost.Begin(CostKind.Planner))
                 {
@@ -1043,6 +1094,7 @@ namespace MiyakoCarryService.Client.C2Sain
                     McsLogger.LogError($"[{ForkLog.Tag}] Defend Me's trace of the ways in (ApproachMap) failed: {e}");
                 }
             }
+            return true;
         }
 
         /// <summary>
@@ -1079,7 +1131,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Fork v19: every TICK_INTERVAL s, one squad's shared target and "spread:" line (SquadCombat.Tick) and, while it has a
         /// Defend zone, its Defend plan (made again when out of date, so the sectors are current) and its help rules
-        /// (SquadDefend.Tick); otherwise the help state is cleared. Does not tick the mode machine itself.
+        /// (SquadDefend.Tick); otherwise the help state is cleared. Since fork v22 it also takes dead bots out of their areas, keeps
+        /// the area bots' state and intents in step (<see cref="SyncAreas"/>) and ticks each held area's plan and help rules
+        /// (<see cref="TickAreas"/>); the Defend plan covers only the bots holding no area. Does not tick the mode machine itself.
         /// </summary>
         private static void TickSquad(Entry entry, float now)
         {
@@ -1094,14 +1148,18 @@ namespace MiyakoCarryService.Client.C2Sain
                 return;
             }
             FillMembers(player);
+            SyncAreas(entry, player);
             if (_members.Count > 0)
             {
                 entry.Combat.Tick(player, _members, entry.Machine.Mode == TeamMode.Combat, now);
             }
+            TickAreas(entry, player, now);
+            FillFollowers(entry, player);
             if (_members.Count > 0 && entry.Machine.HasZone && entry.Machine.ZoneIsDefend)
             {
                 var plan = RefreshDefendPlan(entry, player);
-                entry.Defend.Tick(player, _members, plan.Posts, plan.Serial, IsIndoors(player), now, DoorsOf(entry, player));
+                entry.Defend.Tick(player, player.Position, player.LookDirection, _members, plan.Posts, plan.Serial, IsIndoors(player), now,
+                    DoorsOf(entry, player));
             }
             else
             {
@@ -1127,15 +1185,16 @@ namespace MiyakoCarryService.Client.C2Sain
                 entry.Schedule.AbandonJob();
                 return;
             }
-            FillMembers(player);
+            FillFollowers(entry, player);
             var state = new GuardPlanState
             {
                 Anchor = job.Player,
                 ReportId = job.Key.ReportId,
                 BotCount = job.Key.BotCount,
                 Facing = job.Key.ReportId < 0 ? ", facing the squad target" : null,
+                Roster = job.Key.Roster,
             };
-            AssignPosts(job.Posts, state);
+            AssignPosts(_members, job.Posts, state);
             entry.Plan = state;
             entry.Schedule.Delivered();
             entry.Doors.SetTraced(job.TracedDoors);
@@ -1163,12 +1222,29 @@ namespace MiyakoCarryService.Client.C2Sain
             }
         }
 
-        /// <summary>Gives each bot in _members the post that keeps the squad's total walk shortest (GuardFormation.Assign).</summary>
-        private static void AssignPosts(List<GuardPost> posts, GuardPlanState state)
+        /// <summary>
+        /// Fork v22: fills _members with the squad's living carry bots that hold no area: the ones the guard and Defend plans post
+        /// and Defend Me's help counts.
+        /// </summary>
+        private static void FillFollowers(Entry entry, Player player)
+        {
+            FillMembers(player);
+            _members.RemoveAll(member => entry.Areas.Of(member.ProfileId) != null);
+        }
+
+        /// <summary>Fork v22: fills _members with the living carry bots of one group: an area's holders, or (null) the bots holding none.</summary>
+        private static void FillGroup(Player player, HeldArea area)
+        {
+            FillMembers(player);
+            _members.RemoveAll(member => member.GetMcsBotPlayerData()?.Fork.Area != area);
+        }
+
+        /// <summary>Gives each of <paramref name="bots"/> the post that keeps their total walk shortest (GuardFormation.Assign).</summary>
+        private static void AssignPosts(List<BotOwner> bots, List<GuardPost> posts, GuardPlanState state)
         {
             _botPoints.Clear();
             _postPoints.Clear();
-            foreach (var member in _members)
+            foreach (var member in bots)
             {
                 var p = member.Position;
                 _botPoints.Add(new V3(p.x, p.y, p.z));
@@ -1178,11 +1254,11 @@ namespace MiyakoCarryService.Client.C2Sain
                 _postPoints.Add(new V3(post.Spot.x, post.Spot.y, post.Spot.z));
             }
             var assignment = GuardFormation.Assign(_botPoints, _postPoints);
-            for (var i = 0; i < _members.Count; i++)
+            for (var i = 0; i < bots.Count; i++)
             {
                 if (assignment[i] >= 0)
                 {
-                    state.Posts[_members[i].ProfileId] = posts[assignment[i]];
+                    state.Posts[bots[i].ProfileId] = posts[assignment[i]];
                 }
             }
         }
@@ -1217,11 +1293,22 @@ namespace MiyakoCarryService.Client.C2Sain
                 + $"{posts.Count} post(s) for {_members.Count} bot(s){state.Facing ?? (threat.HasValue ? (heard ? ", facing a heard sound" : ", facing a contact report") : "")}"
                 + (posts.Count < _members.Count ? OffMeshWatch.PlanNote(player.Position) : "")
                 + split);
-            foreach (var member in _members)
+            LogPlanBody(_members, player.Position, player.LookDirection, state, indoorReport, timing, doors);
+        }
+
+        /// <summary>
+        /// Fork v22 (the body of LogPlan before): a plan's post lines (one per bot of <paramref name="bots"/>, measured from
+        /// <paramref name="centre"/> and the view <paramref name="look"/>: the player's, or a held area's anchor and facing), then
+        /// "door zones:" and the timing. Called with the diagnostic log on.
+        /// </summary>
+        private static void LogPlanBody(List<BotOwner> bots, Vector3 centre, Vector3 look, GuardPlanState state, string indoorReport, string timing,
+            IReadOnlyList<PlanDoor> doors)
+        {
+            foreach (var member in bots)
             {
                 state.Posts.TryGetValue(member.ProfileId, out var post);
                 McsLogger.LogInfo($"[{ForkLog.Tag}]   {ForkLog.BotName(member)}: "
-                    + GuardPlanner.DescribePost(player.Position, player.LookDirection, member.Position, post));
+                    + GuardPlanner.DescribePost(centre, look, member.Position, post));
             }
             // Fork v9: after the post lines, so log readers that end a plan's block at its first
             // line without two leading spaces still read every post.

@@ -11,8 +11,9 @@
 //
 // Called by TeamModes: BeginPlan when a squad's guard plan is made or remade (no plan yet, the player
 // moved, a contact report arrived or expired, or a bot died), PlanDefend and ShiftDefend (Defend Me,
-// still made in one frame), BeginAnalysis (fork v21.1: Defend Me's trace of the ways in) and DescribePost
-// for the diagnostic log's line per post; since fork v19
+// still made in one frame), PlanArea and ShiftArea (fork v22: a held Go To or Hold Position area, which
+// is a Defend plan made at the area's anchor), BeginAnalysis (fork v21.1: Defend Me's trace of the ways in,
+// and since v22 an area's) and DescribePost for the diagnostic log's line per post; since fork v19
 // SquadDefend calls PlanSupport for a Defend Me helper's support spot, and the contact the guard plan
 // faces may be the squad's target. Uses Unity's navmesh
 // and physics queries and MCS's cached navmesh triangulation (CommandUtils.GetNavMeshVertices). Reads
@@ -81,7 +82,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// </summary>
         public bool Covered;
 
-        /// <summary>Which plan made it, for the overlay: detail, approach, gap, solo, fan, defend or (fork v19) support.</summary>
+        /// <summary>Which plan made it, for the overlay: detail, approach, gap, solo, fan, defend, (fork v19) support or (fork v22) area.</summary>
         public string Kind;
 
         /// <summary>Yaw of the sector the spot was searched in; a Defend Me shift searches the same sector again.</summary>
@@ -517,6 +518,52 @@ namespace MiyakoCarryService.Client.C2Sain
             }
             return posts;
         }
+
+        /// <summary>
+        /// Fork v22 (PLAN-BUILD-22.md A4): a held Go To or Hold Position area's plan: a Defend plan made at the area's anchor
+        /// instead of at the player: <see cref="PlanDefend"/> with the anchor, the area's facing as the view, its members, 21.1's
+        /// ring and outer posts ("bots kept beside you" beside the anchor) and the ways in that fit the anchor. So every rule
+        /// PlanDefend measures from the player (the ring's straight navmesh line, DEFEND_MIN and DEFEND_MAX, the line-of-fire
+        /// keep-out, the outer posts' space and sight tests) measures from the anchor and the facing. The posts are of kind "area"
+        /// for the log. Arguments as PlanDefend's otherwise.
+        /// </summary>
+        /// <param name="anchor">The area's anchor.</param>
+        /// <param name="facingYaw">The area's facing (HeldArea.FacingYaw).</param>
+        public static List<GuardPost> PlanArea(Vector3 anchor, float facingYaw, int botCount, Vector3? threat, bool indoors,
+            IReadOnlyList<PlanDoor> doors = null, ApproachMap ways = null, int keptBeside = int.MaxValue, DefendSplit split = null)
+        {
+            var posts = PlanDefend(anchor, Facing(facingYaw), botCount, threat, indoors, doors, ways, keptBeside, split);
+            foreach (var post in posts)
+            {
+                post.Kind = AREA_KIND;
+            }
+            return posts;
+        }
+
+        /// <summary>
+        /// Fork v22: an area bot's shift: <see cref="ShiftDefend"/> around the area's anchor with its facing, the new spot of kind
+        /// "area".
+        /// </summary>
+        public static GuardPost ShiftArea(Vector3 anchor, float facingYaw, GuardPost current, Vector3 botPos, int botCount, Vector3? threat,
+            bool indoors, List<GuardPost> others, IReadOnlyList<PlanDoor> doors = null)
+        {
+            var shifted = ShiftDefend(anchor, Facing(facingYaw), current, botPos, botCount, threat, indoors, others, doors);
+            if (shifted != null)
+            {
+                shifted.Kind = AREA_KIND;
+            }
+            return shifted;
+        }
+
+        /// <summary>Fork v22: a held area's facing as a view direction (AreaRules.Direction).</summary>
+        public static Vector3 Facing(float facingYaw)
+        {
+            var direction = AreaRules.Direction(facingYaw);
+            return new Vector3(direction.X, direction.Y, direction.Z);
+        }
+
+        /// <summary>Fork v22: the kind of a held area's posts (the "area post ..." words in its plan and shift lines).</summary>
+        private const string AREA_KIND = "area";
 
         /// <summary>
         /// Fork v21.1: the spot work of one Defend plan that DefendOverflow.Assign drives: the ring (build 21's Defend spots), the

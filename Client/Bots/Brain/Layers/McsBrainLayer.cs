@@ -572,14 +572,15 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                                     }
                                 }
 
-                                if (McsBotPlayerData.HasIntent(Intents.ShouldHoldPosition))
+                                // Fork v22: a held area's bot never goes on to the follow walks below (A6), whatever its intents.
+                                if (McsBotPlayerData.HasIntent(Intents.ShouldHoldPosition) || McsBotPlayerData.Fork.Area != null)
                                 {
                                     if (needHeal && isEnemyPosLost)
                                     {
                                         RefreshStuckTimer();
                                         return new Action(typeof(HealLogic), "Mcs:FightHealing4");
                                     }
-                                    return new Action(typeof(HoldPositionLogic), "Mcs:HoldPositionCommand");
+                                    return new Action(typeof(HoldPositionLogic), McsBotPlayerData.Fork.Area != null ? "C2Sain:AreaHold" : "Mcs:HoldPositionCommand");
                                 }
 
                                 TryRefreshLeadTarget(mcsLeadPlayerPos, time);
@@ -820,7 +821,8 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                     }
                 }
 
-                if (McsBotPlayerData.HasIntent(Intents.ShouldHoldPosition))
+                // Fork v22: a held area's bot never reaches the follow walk (Mcs:TooFar, Mcs:TooClose) below, whatever its intents.
+                if (McsBotPlayerData.HasIntent(Intents.ShouldHoldPosition) || McsBotPlayerData.Fork.Area != null)
                 {
                     if (needHeal)
                     {
@@ -828,7 +830,7 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                         return new Action(typeof(HealLogic), "Mcs:CommonHealing1");
                     }
 
-                    return new Action(typeof(HoldPositionLogic), "Mcs:HoldPositionCommand");
+                    return new Action(typeof(HoldPositionLogic), McsBotPlayerData.Fork.Area != null ? "C2Sain:AreaHold" : "Mcs:HoldPositionCommand");
                 }
 
                 // Fork: upstream injected any stim every 30 s, even out of combat; now only with the

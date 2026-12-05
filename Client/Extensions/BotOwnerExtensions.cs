@@ -62,6 +62,12 @@ namespace MiyakoCarryService.Client.Extensions
 
             public Vector3 GetMcsLeadPlayerPos(McsBotPlayerData mcsBotPlayerData)
             {
+                // Fork v22: a bot holding a Go To or Hold Position area is measured from the area's anchor, so every MCS rule that
+                // asks where the leader is (cover near them, the end of a hold, a walk back to them) means the area.
+                if (mcsBotPlayerData?.Fork.Area is { } area)
+                {
+                    return new Vector3(area.Anchor.X, area.Anchor.Y, area.Anchor.Z);
+                }
                 if (mcsBotPlayerData != null && mcsBotPlayerData.LeadPlayer != null && mcsBotPlayerData.LeadPlayer.HealthController.IsAlive)
                 {
                     return mcsBotPlayerData.LeadPlayer.Position;

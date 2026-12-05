@@ -24,7 +24,9 @@
 //      StandAndShoot (enemy visible) or SeekCover. SainGrenadePatch already stops SAIN's thrower;
 //      this is the backstop for the decision itself.
 //   4. Hold Position, in every stance: decisions that move the bot are replaced by StandAndShoot
-//      (enemy visible) or Freeze (stay and listen).
+//      (enemy visible) or Freeze (stay and listen). Since fork v22 not for a bot holding a Go To or Hold
+//      Position area (BotForkState.Area), which goes on to rules 5-8 under the Defend hold around its area
+//      post, with the leash and the fight radius measured from the area's anchor.
 //   5. Aggressive and Hyper-aggressive run their tactics (EngageTactics.Apply: flank legs,
 //      covering fire, or the rush). Since fork v20 a wounded bot (rule 8's test) gets no flank
 //      leg, drops one it is walking and hands its turn on.
@@ -151,7 +153,9 @@ namespace MiyakoCarryService.Client.C2Sain
                 reason = $"no grenades ({stance})";
             }
 
-            if (data.HasIntent(Intents.ShouldHoldPosition))
+            // Fork v22: a bot holding a Go To or Hold Position area keeps MCS's ShouldHoldPosition intent but is under the Defend hold
+            // around its area post (rule 8) instead of this rule, and every distance below measures from its area's anchor.
+            if (data.HasIntent(Intents.ShouldHoldPosition) && fork.Area == null)
             {
                 var soloMoves = soloChase || solo is ECombatDecision.ShiftCover or ECombatDecision.SeekCover or ECombatDecision.Retreat;
                 if (soloMoves)
@@ -179,14 +183,14 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
                 var isChase = soloChase || squadChase;
                 var heardOnly = enemy != null && !enemy.Seen && !StanceRules.ChasesUnseen(stance);
-                var lead = data.LeadPlayer;
-                var distance = lead != null ? Vector3.Distance(botOwner.Position, lead.Position) : 0f;
+                var centre = RuleCentre(data, fork);
+                var distance = centre.HasValue ? Vector3.Distance(botOwner.Position, centre.Value) : 0f;
                 var wasReturning = fork.Leash.Returning;
                 // Fork v19: the Defend Me hold and the fight radius, judged below (rule 8).
                 var held = TeamModes.TryGetHold(data.McsAILeadPlayer, botOwner, out var anchor);
                 var radius = EngageTactics.FightRadius(stance);
                 var lastKnown = enemy?.KnownPlaces?.LastKnownPosition;
-                var beyondRadius = lastKnown.HasValue && lead != null && RadiusRules.Beyond(Vector3.Distance(lastKnown.Value, lead.Position), radius);
+                var beyondRadius = lastKnown.HasValue && centre.HasValue && RadiusRules.Beyond(Vector3.Distance(lastKnown.Value, centre.Value), radius);
                 // A chase that is vetoed outright (heard only, held at a Defend spot, ending beyond the radius, or a wounded bot's) must
                 // not start the leash's timer.
                 var leashVeto = fork.Leash.ShouldVeto(now, isChase && !heardOnly && !held && !beyondRadius && !wounded, SainBridge.CountKnownEnemies(bot), distance, leashSettings);
@@ -217,7 +221,7 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
                 var health = new HealthInput { Share = healthShare, WoundedBelow = woundedBelow, Stance = stance };
                 var sinceKnown = enemy != null ? enemy.TimeSinceLastKnownUpdated : float.PositiveInfinity;
-                ApplySquadRules(bot, botOwner, data, fork, now, lead, radius, held, anchor, lastKnown, visible, sinceKnown, health, ref solo, ref squad, ref reason);
+                ApplySquadRules(bot, botOwner, data, fork, now, centre, radius, held, anchor, lastKnown, visible, sinceKnown, health, ref solo, ref squad, ref reason);
             }
 
             fork.FinalDecision = $"{solo}/{squad}/{self}";
@@ -318,6 +322,21 @@ namespace MiyakoCarryService.Client.C2Sain
             return false;
         }
 
+        /// <summary>
+        /// Fork v22: what the leash and the fight radius measure from: the bot's held area's anchor, else the player's position
+        /// (AreaRules.Centre); null with neither an area nor a player.
+        /// </summary>
+        private static Vector3? RuleCentre(McsBotPlayerData data, BotForkState fork)
+        {
+            var lead = data.LeadPlayer;
+            if (fork.Area == null && lead == null)
+            {
+                return null;
+            }
+            var centre = AreaRules.Centre(fork.Area, lead != null ? FollowWatch.ToV3(lead.Position) : default);
+            return new Vector3(centre.X, centre.Y, centre.Z);
+        }
+
         /// <summary>A bot's wounds, as the squad rules read them (fork v20).</summary>
         private struct HealthInput
         {
@@ -381,7 +400,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="data">Its MCS data.</param>
         /// <param name="fork">Its fork state.</param>
         /// <param name="now">Game time in seconds.</param>
-        /// <param name="lead">The player, or null.</param>
+        /// <param name="centre">What the fight radius measures from (fork v22, <see cref="RuleCentre"/>), or null.</param>
         /// <param name="radius">The stance's fight radius (m).</param>
         /// <param name="held">The bot is under the Defend Me hold.</param>
         /// <param name="anchor">The spot the hold is around.</param>
@@ -392,7 +411,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="solo">SAIN's combat decision, edited in place.</param>
         /// <param name="squad">SAIN's squad decision, edited in place.</param>
         /// <param name="reason">The overlay text, replaced when a rule changes a decision.</param>
-        private static void ApplySquadRules(BotComponent bot, BotOwner botOwner, McsBotPlayerData data, BotForkState fork, float now, Player lead,
+        private static void ApplySquadRules(BotComponent bot, BotOwner botOwner, McsBotPlayerData data, BotForkState fork, float now, Vector3? centre,
             float radius, bool held, Vector3 anchor, Vector3? lastKnown, bool visible, float sinceKnown, HealthInput health,
             ref ECombatDecision solo, ref ESquadDecision squad, ref string reason)
         {
@@ -416,10 +435,10 @@ namespace MiyakoCarryService.Client.C2Sain
                 Squad = SquadKind(squad),
                 Visible = visible,
                 Radius = radius,
-                DestinationKnown = lastKnown.HasValue && lead != null,
-                DestinationToPlayer = lastKnown.HasValue && lead != null ? Vector3.Distance(lastKnown.Value, lead.Position) : 0f,
-                CoverKnown = cover.HasValue && lead != null,
-                CoverToPlayer = cover.HasValue && lead != null ? Vector3.Distance(cover.Value, lead.Position) : 0f,
+                DestinationKnown = lastKnown.HasValue && centre.HasValue,
+                DestinationToPlayer = lastKnown.HasValue && centre.HasValue ? Vector3.Distance(lastKnown.Value, centre.Value) : 0f,
+                CoverKnown = cover.HasValue && centre.HasValue,
+                CoverToPlayer = cover.HasValue && centre.HasValue ? Vector3.Distance(cover.Value, centre.Value) : 0f,
                 CoverToAnchor = cover.HasValue && held ? Vector3.Distance(cover.Value, anchor) : 0f,
                 Held = held,
                 BotToAnchor = held ? Vector3.Distance(botOwner.Position, anchor) : 0f,

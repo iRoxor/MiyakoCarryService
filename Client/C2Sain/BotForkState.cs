@@ -3,7 +3,8 @@
 // One instance per carry bot, created with and owned by McsBotPlayerData (its
 // Fork property). Written by C2Gate (C2 layer gate), DecisionPolicy and
 // EngageTactics (SAIN decision prefix), McsGuardLayer, TeamModes (the Defend Me
-// shift timer), the guard logics (walk progress, look scan), the fork's commands
+// shift timer and, since fork v22, the Go To or Hold Position area the bot holds),
+// the guard logics (walk progress, look scan), the fork's commands
 // (ForkCommands, the Break off and Regroup recalls through C2Gate.BeginRecall), EscortToPointByWayLogic and, since v15, the
 // follow code (McsBrainLayer, McsBaseLayer.EndFollowWalk, GoToPointLogic, the teleports) and, since v17, the reach watch
 // (C2Sain/ReachWatch.cs, polled from McsBrainLayer.IsActive) and the trail line (FollowWatch.LogTrail); read by ForkDebug for the
@@ -105,6 +106,32 @@ namespace MiyakoCarryService.Client.C2Sain
         {
             LookSource = source;
             LookSourceTime = now;
+        }
+
+        /// <summary>
+        /// Fork v22: the Go To or Hold Position area the bot holds (Core/AreaHold.cs), or null. Written only by TeamModes
+        /// (TeamModesAreas.cs) as the squad's AreaBook changes; read by C2Gate, DecisionPolicy, EngageTactics, SquadCombat,
+        /// McsGuardLayer, ReachWatch, MovePolicy, McsBrainLayer, McsBaseLayer and BotOwnerExtensions.GetMcsLeadPlayerPos.
+        /// </summary>
+        public HeldArea Area;
+
+        /// <summary>Fork v22: the failed walk checks to the bot's area post (the plan's A8); McsGuardLayer through TeamModes.</summary>
+        public readonly AreaWalk AreaWalk = new();
+
+        /// <summary>
+        /// Fork v22: forgets the Guard layer's spot and its walk, arrival and Defend shift, so a bot that joins or leaves an area
+        /// picks a new spot instead of walking to a stale one.
+        /// </summary>
+        public void ForgetSpot()
+        {
+            HasGuardSpot = false;
+            GuardPostKind = "";
+            GivenUpPost = null;
+            SentBackPost = null;
+            LookOutwardWhileMoving = false;
+            Arrival.Clear();
+            AreaWalk.Reset();
+            DefendShift.Reset();
         }
 
         /// <summary>True when the C2 layer won the last brain tick (C2Gate).</summary>

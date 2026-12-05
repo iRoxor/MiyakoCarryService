@@ -207,8 +207,16 @@ namespace MiyakoCarryService.Client.Datas
         private Vector2 _measuredGuiSize = Vector2.zero;
         private readonly List<string> _effectEntries = new();
 
+        /// <summary>
+        /// Fork v22: how many times <see cref="SetIntent"/> has cleared this bot's intents. CommandUtils.Execute compares it around
+        /// a command's handler: a command that cleared the intents of a bot holding a Go To or Hold Position area takes the bot out
+        /// of it (C2Sain/AreaOrders.cs, Core/AreaHold.cs AreaBook.After).
+        /// </summary>
+        public int IntentResets { get; private set; }
+
         public void SetIntent(string[] exclude = null, params string[] intents)
         {
+            IntentResets++;
             List<string> preserved = null;
             if (exclude != null)
             {

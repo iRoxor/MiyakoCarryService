@@ -33,7 +33,9 @@
 //         once its enemy is no longer a living player.
 //   - Hyper-aggressive: GigaChad or Wreckless (the reckless-personality setting), search delay cut to
 //     RECKLESS_SEARCH_DELAY; SAIN does the rest, as the old Engage Enemy Wrecklessly did.
-// The leash per stance is applied by DecisionPolicy, not here.
+// The leash per stance is applied by DecisionPolicy, not here. Since fork v22 a bot holding a Go To or Hold Position area
+// measures the flank rules' distances (the bot's, the enemy's and the leg's end, against the leash range) from its area's
+// anchor instead of the player, and C2Gate passes OnFlankLeg the distance from the anchor.
 
 using System.Collections.Generic;
 using Comfort.Common;
@@ -217,9 +219,11 @@ namespace MiyakoCarryService.Client.C2Sain
             var visible = enemy != null && enemy.IsVisible;
             var underFire = SainBridge.IsUnderFire(data, now, UNDER_FIRE_WINDOW);
 
-            // Fork v17: the leash. The tactical kind is the Aggressive stance, whose range is the "Aggressive: leash" setting.
+            // Fork v17: the leash. The tactical kind is the Aggressive stance, whose range is the "Aggressive: leash" setting. Since
+            // fork v22 its distances measure from the anchor of the area a bot holds, if any (AreaRules.Centre), not the player.
             var lead = data.LeadPlayer;
-            var botToPlayer = lead != null ? Vector3.Distance(botOwner.Position, lead.Position) : 0f;
+            var centre = fork.Area != null || lead != null ? RuleCentre(fork, lead) : botOwner.Position;
+            var botToPlayer = lead != null || fork.Area != null ? Vector3.Distance(botOwner.Position, centre) : 0f;
             var rangeLimit = RangeLimit(CurrentStance(fork));
             var graceRunning = fork.Leash.GraceLeft(now) > 0f;
             // Fork v19: the Defend Me hold, the squad's target and its flank turn.
@@ -293,7 +297,7 @@ namespace MiyakoCarryService.Client.C2Sain
             if (ForkConfig.EngageFlanking.Value && lastKnown.HasValue && !visible && !underFire)
             {
                 var anchor = ToV3(lastKnown.Value);
-                var enemyToPlayer = lead != null ? Vector3.Distance(lastKnown.Value, lead.Position) : 0f;
+                var enemyToPlayer = lead != null || fork.Area != null ? Vector3.Distance(lastKnown.Value, centre) : 0f;
                 var enemyId = enemy.EnemyProfileId;
                 // Fork v17: no leg while the grace runs, while the leash is bringing the bot back, or near the edge of the range.
                 // Fork v19: only the squad's one flanker, only against the squad's target, never while holding a Defend spot.
@@ -302,9 +306,8 @@ namespace MiyakoCarryService.Client.C2Sain
                     && FlankRules.MayPlan(isFlanker, anyFlanking, held, focusOn, targetId, enemyId, wounded)
                     && LeashRules.CanPlanFlank(graceRunning, fork.Leash.Returning, botToPlayer, enemyToPlayer, rangeLimit, _leashRules))
                 {
-                    var playerPos = lead != null ? lead.Position : botOwner.Position;
-                    var spotLimit = lead != null ? LeashRules.FlankSpotLimit(rangeLimit, _leashRules) : float.PositiveInfinity;
-                    if (C2Nav.TryPickFlankSpot(botOwner.Position, lastKnown.Value, 0, playerPos, spotLimit, _settings, out var spot, out var side,
+                    var spotLimit = lead != null || fork.Area != null ? LeashRules.FlankSpotLimit(rangeLimit, _leashRules) : float.PositiveInfinity;
+                    if (C2Nav.TryPickFlankSpot(botOwner.Position, lastKnown.Value, 0, centre, spotLimit, _settings, out var spot, out var side,
                         out var walk))
                     {
                         order.BeginFlank(ToV3(spot), anchor, side, now);
@@ -325,6 +328,15 @@ namespace MiyakoCarryService.Client.C2Sain
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// Fork v22: what the leash rules measure from: the bot's held area's anchor, else the player's position (AreaRules.Centre).
+        /// Call with a player or an area.
+        /// </summary>
+        private static Vector3 RuleCentre(BotForkState fork, Player lead)
+        {
+            return ToVector3(AreaRules.Centre(fork.Area, lead != null ? ToV3(lead.Position) : default));
         }
 
         /// <summary>
@@ -367,7 +379,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="botOwner">The carry bot.</param>
         /// <param name="data">Its MCS data.</param>
         /// <param name="now">Game time in seconds.</param>
-        /// <param name="distanceToPlayer">Metres from the bot to the player.</param>
+        /// <param name="distanceToPlayer">Metres from the bot to the player (fork v22: to its area's anchor when it holds one).</param>
         public static bool OnFlankLeg(BotOwner botOwner, McsBotPlayerData data, float now, float distanceToPlayer)
         {
             var fork = data.Fork;

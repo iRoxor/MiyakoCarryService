@@ -54,6 +54,7 @@ namespace MiyakoCarryService.Client.C2Sain
         public static ConfigEntry<int> DefendHelpAt;
         public static ConfigEntry<int> DefendGroupAt;
         public static ConfigEntry<int> DefendKeepBeside;
+        public static ConfigEntry<bool> AreaHold;
         public static ConfigEntry<bool> EngageFlanking;
         public static ConfigEntry<ERecklessStyle> RecklessStyle;
         public static ConfigEntry<float> FoliageSightRadius;
@@ -170,6 +171,10 @@ namespace MiyakoCarryService.Client.C2Sain
             // Fork v21.1: indoors, bots beyond this many take posts outside nearby ways in (Core/DefendOverflow.cs); at 4 every bot
             // stays beside the player, as in build 21. Default 2 and the range are the plan's (PLAN-BUILD-21.1.md B1); not measured.
             DefendKeepBeside = Int(plugin, "DefendKeepBeside", 2, 1, 4);
+            // Fork v22: Go To and Hold Position make the bots hold an area the way Defend Me does, and stay when you leave
+            // (C2Sain/AreaOrders.cs, TeamModesAreas.cs, Core/AreaHold.cs). Off is build 21.1's per-bot spot, with the floor-aware
+            // aim of Core/GoToResolve.cs kept. Default on is the user's 2026-11-30 request (PLAN-BUILD-22.md A9).
+            AreaHold = Bool(plugin, "AreaHold", true);
             EngageFlanking = Bool(plugin, "EngageFlanking", true);
             RecklessStyle = Enum(plugin, "RecklessStyle", ERecklessStyle.Random);
             FoliageSightRadius = Float(plugin, "FoliageSight", 2f, 0f, 4f);
@@ -226,7 +231,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// below Core.StanceMigration.PassiveSplitVersion (16): the move of a saved Passive to Reactive runs when the file's version
         /// is below that.
         /// </summary>
-        private const int SETTINGS_VERSION = 20;
+        private const int SETTINGS_VERSION = 21;
 
         /// <summary>
         /// BepInEx keeps the value already in the config file when a build changes a setting's default, so a new default
@@ -246,6 +251,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// default can tell a file that has never seen it from one that kept it.
         /// Fork v21 (version 19): no default moved; it marks the build that added KeepDoorsClear and BotPassThrough.
         /// Fork v21.1 (version 20): no default moved; it marks the build that added DefendKeepBeside.
+        /// Fork v22 (version 21): no default moved; it marks the build that added AreaHold.
         /// Side effect: writes the config file when it moves a value, and records the version in the hidden SettingsVersion entry.
         /// Called at the end of <see cref="Bind"/>.
         /// </summary>

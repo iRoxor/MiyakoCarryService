@@ -1,10 +1,11 @@
 // GuardLogics.cs -- the two BigBrain logics McsGuardLayer runs, and the look scan they share.
 //
-//   GuardMoveLogic  -- go to the move target the layer set (guard or Defend spot,
-//                      the way back after a chase, or a flank leg's point): sprint
-//                      when the layer flags MoveFast, otherwise walk upright,
-//                      watching the enemy's last known position on a flank leg,
-//                      the bot's outward direction on a short Defend Me shift, and
+//   GuardMoveLogic  -- go to the move target the layer set (guard, Defend or (fork
+//                      v22) held area spot, the way back after a chase, or a flank
+//                      leg's point): sprint when the layer flags MoveFast, otherwise
+//                      walk upright, watching the enemy's last known position on a
+//                      flank leg, the bot's outward direction on a short Defend Me or
+//                      area shift, and
 //                      the way ahead otherwise. When the walk stalls (no progress
 //                      for 2 s, Core/ArrivalWatch.cs) the bot keeps trying but looks
 //                      around with the look scan instead. Uses the game's
@@ -181,7 +182,9 @@ namespace MiyakoCarryService.Client.C2Sain.Logics
                 return;
             }
 
-            if (mcsData?.McsAILeadPlayer != null && TeamModes.TryGetThreat(mcsData.McsAILeadPlayer, out var threat) && FacesThreat(mcsData, threat))
+            // Fork v22: an area bot turns only to a threat near its area's anchor.
+            if (mcsData?.McsAILeadPlayer != null && TeamModes.TryGetThreat(mcsData.McsAILeadPlayer, mcsData.Fork.Area, out var threat)
+                && FacesThreat(mcsData, threat))
             {
                 BotOwner.Steering.LookToPoint(threat + Vector3.up * 1.2f);
                 mcsData.Fork.SetLook("at the squad's threat or contact report", Time.time);

@@ -391,7 +391,11 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                     return;
                 }
 
-                if (McsBotPlayerData.LeadPlayer.HealthController.IsAlive)
+                if (McsBotPlayerData.Fork.Area != null)
+                {
+                    leadPos = BotOwner.GetMcsLeadPlayerPos(McsBotPlayerData); // Fork v22: a held area's anchor
+                }
+                else if (McsBotPlayerData.LeadPlayer.HealthController.IsAlive)
                 {
                     leadPos = McsBotPlayerData.LeadPlayer.Position;
                 }
@@ -564,7 +568,9 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                     CheckStuck();
                 }
 
-                if (Time.time - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(mcsLeadPlayerPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE)
+                // Fork v22: never a bot holding a Go To or Hold Position area (it must not be moved to the player).
+                if (Time.time - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(mcsLeadPlayerPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE
+                    && McsBotPlayerData.Fork.Area == null)
                 {
                     C2Sain.FollowWatch.LogAutoTeleport(McsBotPlayerData, BotOwner, CurrentAction?.Reason ?? "a walk", Time.time - BotOwner.Mover._lastTimePosChanged); // Fork v15: diagnostic log
                     // Fork v17: the one teleport routine (follow state told, mover reset, a walkable landing when the player is off the navmesh).
@@ -634,8 +640,9 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 CheckStuck();
             }
 
-            // MCS's own teleport, unchanged: 30 s without a 2 m move, 20 m or more from the player.
-            if (now - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(leadPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE)
+            // MCS's own teleport: 30 s without a 2 m move, 20 m or more from the player; since fork v22 never a bot holding an area.
+            if (now - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(leadPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE
+                && data.Fork.Area == null)
             {
                 C2Sain.FollowWatch.LogAutoTeleport(data, BotOwner, reason ?? "following", now - BotOwner.Mover._lastTimePosChanged);
                 // Fork v17: the one teleport routine (it also tells the follow state, as follow.OnTeleport(now) did here).
@@ -796,7 +803,8 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                     CheckStuck();
                 }
 
-                if (Time.time - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(mcsLeadPlayerPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE)
+                if (Time.time - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(mcsLeadPlayerPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE
+                    && McsBotPlayerData.Fork.Area == null) // Fork v22: never a bot holding an area
                 {
                     C2Sain.FollowWatch.LogAutoTeleport(McsBotPlayerData, BotOwner, "escorting", Time.time - BotOwner.Mover._lastTimePosChanged); // Fork v15: diagnostic log
                     // Fork v17: the one teleport routine (it also tells the follow state, as Follow.OnTeleport did here).
@@ -846,7 +854,8 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                     CheckStuck();
                 }
 
-                if (Time.time - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(mcsLeadPlayerPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE)
+                if (Time.time - BotOwner.Mover._lastTimePosChanged > 30f && BotOwner.Position.McsSqrDistance(mcsLeadPlayerPos) >= TOO_FAR_FROM_LEAD_DISTANCE * TOO_FAR_FROM_LEAD_DISTANCE
+                    && McsBotPlayerData.Fork.Area == null) // Fork v22: never a bot holding an area
                 {
                     C2Sain.FollowWatch.LogAutoTeleport(McsBotPlayerData, BotOwner, "protecting", Time.time - BotOwner.Mover._lastTimePosChanged); // Fork v15: diagnostic log
                     // Fork v17: the one teleport routine (it also tells the follow state, as Follow.OnTeleport did here).

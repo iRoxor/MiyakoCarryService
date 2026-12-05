@@ -12,7 +12,8 @@
 // combat (SAIN has the bot then anyway). A bot sent off on a job of its own (Clear Area or
 // Clear Target Area, Go To Point, a loot, quest, switch or stationary-weapon task, dropping
 // loot) moves at its own pace, and Break off from combat always runs. Since fork v21 a bot
-// walking out of a doorway does too, so a prone player cannot hold it there.
+// walking out of a doorway does too, so a prone player cannot hold it there; since fork v22
+// so does a bot holding a Go To or Hold Position area.
 
 using EFT;
 using MiyakoCarryService.Client.C2Sain.Core;
@@ -44,7 +45,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="withinRange">Upstream's range test: the bot is within 50 m of the player.</param>
         public static bool CopiesLeaderPose(BotOwner botOwner, McsBotPlayerData data, bool withinRange)
         {
-            if (!withinRange || data == null || data.Fork.BreakOff.Active || data.Fork.LeavingDoorway || data.HasAnyIntent(OwnJobIntents))
+            // Fork v22: a bot holding a Go To or Hold Position area is on a job of its own.
+            if (!withinRange || data == null || data.Fork.BreakOff.Active || data.Fork.LeavingDoorway || data.Fork.Area != null
+                || data.HasAnyIntent(OwnJobIntents))
             {
                 return false;
             }

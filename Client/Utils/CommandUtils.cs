@@ -67,7 +67,11 @@ namespace MiyakoCarryService.Client.Utils
 
             if (_handlersMap.TryGetValue(ctx.CommandType, out var handler))
             {
+                // Fork v22: a command that clears the intents of a bot holding a Go To or Hold Position area takes it out of the
+                // area (C2Sain/AreaOrders.cs, C2Sain/Core/AreaHold.cs AreaBook.After).
+                var watch = C2Sain.AreaOrders.Before(ctx);
                 handler(ctx);
+                C2Sain.AreaOrders.After(ctx, watch);
             }
         }
 

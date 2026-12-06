@@ -777,12 +777,14 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 {
                     return true;
                 }
-                targetPos = side.GoInPoints().Item1;
+                // Fork v23: while the door point has no path the bot is sent to ground near it, and arrives there (C2Sain/EscortOrders.cs).
+                targetPos = C2Sain.EscortOrders.BtrArrivalTarget(McsBotPlayerData, side.GoInPoints().Item1);
             }
 
             var sqrDistance = targetPos.Value.McsSqrDistance(BotOwner.Position);
             if (sqrDistance < 2f * 2f)
             {
+                C2Sain.EscortOrders.LogArrived(BotOwner, McsBotPlayerData, targetPos.Value, hasEscortToBtr); // Fork v23: diagnostic log
                 McsBotPlayerData.SetIntent([Intents.ShouldFollowMe, Intents.ShouldKeepFormation], Intents.ShouldHoldPosition);
                 BotOwner.TalkMsg(new McsMsg
                 {
@@ -2079,6 +2081,17 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 }
             }
 
+            // Fork v23 (the plan's B1 and B3): an escort tries the player's own position and the bot's as the start of the path, and a BTR
+            // escort the ground near its door point, before this counts a failed path (C2Sain/EscortOrders.cs).
+            if (!flag && C2Sain.EscortOrders.TryWalkFallback(BotOwner, mcsBotPlayerData, targetPos, out var fallbackCorners))
+            {
+                _currentMoveRetries = 0;
+                _lastCalcCorners = fallbackCorners;
+                corners = _lastCalcCorners;
+                _lastCanRunResult = true;
+                return _lastCanRunResult;
+            }
+
             if (!flag)
             {
                 _currentMoveRetries += 1;
@@ -2086,6 +2099,16 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 // first failure when no earlier path had succeeded, silently cancelling the order.
                 if (_currentMoveRetries >= 5)
                 {
+                    // Fork v23 (the plan's B2): a world escort looks for ground once more, from where the bot stands, before it gives up.
+                    if (C2Sain.EscortOrders.TryReResolve(BotOwner, mcsBotPlayerData))
+                    {
+                        _currentMoveRetries = 0;
+                        corners = null;
+                        _lastCanRunResult = false;
+                        return _lastCanRunResult;
+                    }
+
+                    C2Sain.EscortOrders.LogGaveUp(BotOwner, mcsBotPlayerData, _currentMoveRetries); // Fork v23: before the intents are cleared
                     _currentMoveRetries = 0;
                     corners = null;
                     _lastCanRunResult = false;

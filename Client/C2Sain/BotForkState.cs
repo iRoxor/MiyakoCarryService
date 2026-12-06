@@ -5,7 +5,8 @@
 // EngageTactics (SAIN decision prefix), McsGuardLayer, TeamModes (the Defend Me
 // shift timer and, since fork v22, the Go To or Hold Position area the bot holds),
 // the guard logics (walk progress, look scan), the fork's commands
-// (ForkCommands, the Break off and Regroup recalls through C2Gate.BeginRecall), EscortToPointByWayLogic and, since v15, the
+// (ForkCommands, the Break off and Regroup recalls through C2Gate.BeginRecall), EscortToPointByWayLogic, since v23 EscortOrders (the
+// escort order's destination, retry and BTR ground) and, since v15, the
 // follow code (McsBrainLayer, McsBaseLayer.EndFollowWalk, GoToPointLogic, the teleports) and, since v17, the reach watch
 // (C2Sain/ReachWatch.cs, polled from McsBrainLayer.IsActive) and the trail line (FollowWatch.LogTrail); read by ForkDebug for the
 // overlay, by the diagnostics (OpenGroundWatch, BrainWatch, FrozenViewWatch), by
@@ -48,6 +49,13 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>Escort sprint/walk/wait cycle (EscortToPointByWayLogic).</summary>
         public readonly EscortPacer EscortPace = new(() => Random.value);
+
+        /// <summary>
+        /// Fork v23: the escort order's raw point, destination, target name and one retry, and the ground a BTR escort is walking to
+        /// while the BTR's door point has no path. Begun by CommandMgr's escort handler through EscortOrders.TryResolve; written by
+        /// EscortOrders (the retry, the BTR ground); read by McsBaseLayer (CanGetPathToRun's retry, the arrival test) (Core/EscortTarget.cs).
+        /// </summary>
+        public readonly EscortOrderState Escort = new();
 
         /// <summary>
         /// Fork v15: how the bot keeps up with a moving player (trailing, catch-up pace, stall re-paths, teleport

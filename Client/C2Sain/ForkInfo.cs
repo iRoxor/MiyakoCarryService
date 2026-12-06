@@ -1610,8 +1610,129 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    behaves around a holding bot in a fight, the Guard layer's healing of an area bot, the four auto-teleport guards, a Fika
         ///    client's order reaching the host, and the voice lines; TEST-BUILD-22.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v22).
+        /// 23 (2026-12-05) Test build 23 (ForkVersion 23, ForkMinor 0): an escort finds walkable ground near its destination instead of
+        ///    giving up. Built on build 22 (commit 0dce2e07) from miyako-carry-service/PLAN-BUILD-23.md (the bot behavior session's plan
+        ///    of 2026-12-05).
+        ///    The user's request (2026-12-05): "let's fix the escort command. There is an issue where when you send the command and the
+        ///    bot cannot find a path to the destination, it simply gives up. I would rather have it try to locate the nearest valid point
+        ///    on the mesh that is reasonably close to the intended destination. Or, we fix the current destination points so that they
+        ///    are valid, but I think having this fallback is still necessary." The plan does both: A makes the destination walkable once,
+        ///    at the order; B tries fallbacks during the walk before it gives up. No new setting.
+        ///    Evidence (the code at 0dce2e07; no raid evidence was captured, the failure comes from the user's report and the code):
+        ///    - The escort menus hand the order the raw position of a game object (CommandMgr.BuildWorldEscortMenu: worldData.GetPos() of
+        ///      an exfil, a transit, a switch, a stationary weapon or a quest zone; BuildAirdropEscortMenu: the crate's
+        ///      RootTransform.position). EscortToWorldPosCommandAction stored it unchanged in TargetPos with the ShouldEscort intent.
+        ///      Such points are often in the air, inside geometry or on a wall (a switch, a trigger's centre, a crate on a shelf).
+        ///    - The walk (McsBaseLayer.UpdateEscortMoveTarget, every 0.2 s) paths from the player's position 2 s ahead (a navmesh sample
+        ///      within 1 m, else the player's position, projected to the ground) to TargetPos through CanGetPathToRun and walks to a point
+        ///      15 m along the path. CanGetPathToRun accepts a complete or partial path whose last corner lies within max(2, sample
+        ///      radius) of the target (the radius is 1.5 m, or 5 m beyond 50 m; a partial path also within 0.25 m of its height), then
+        ///      tries Tools.BetterDestination (one navmesh sample, a complete path required). Every failure retries after 0.25 s; the
+        ///      fifth in a row says "Can't get there.", clears the order and follows the player.
+        ///    - The arrival test (EndEscortToPointByWay) is within 2 m (3D) of TargetPos, after which the intents are held 3 s and cleared:
+        ///      a raw target 2 m or more off the ground can never be reached by it. The BTR escort re-sets TargetPos to the BTR's door
+        ///      point (side.GoInPoints().Item1) on each refresh and uses the same path test.
+        ///    So the order failed when the raw point had no navmesh within 1.5 m (5 m when far), when its nearest navmesh was a pocket
+        ///    unreachable from the player, or when the player stood off the navmesh (a crate, a stair edge).
+        ///    Changed (rules in Core/EscortTarget.cs, which the logic harness drives; the game side in C2Sain/EscortOrders.cs, called
+        ///    from CommandMgr's escort handler and from McsBaseLayer's CanGetPathToRun and EndEscortToPointByWay):
+        ///    A. The destination, chosen once at the order (EscortToWorldPosCommandAction, before the order changes anything). Paths
+        ///       start from the player's navmesh point (a sample within the off-mesh rule's on-mesh radius), else from the bot's nearest
+        ///       walkable ground, else the order is refused ("neither you nor the bot stands near walkable ground"). The rules, in
+        ///       this order, spend at most 24 path queries (ESCORT_QUERY_CAP) together for the order and bot; a query is a complete-path
+        ///       test; casts and navmesh samples are free:
+        ///       1. As given: a complete path ends within 2 m (3D) of the raw point: the path's end is the destination.
+        ///       2. The floor below: cast down 4 m from 0.5 m above the raw point (HighPolyWithTerrainMask); the navmesh point within 1 m
+        ///          of the floor hit and no more than 0.5 m below it, when a complete path leads to it.
+        ///       3. Nearby ground: a navmesh sample within 1.5 m of the raw point, then of 8 points on rings of 2, 4, 8 and 12 m around
+        ///          it, each at the raw point's height and, when a floor was found elsewhere, again at the floor's. Only a candidate with
+        ///          a complete path counts, and none farther than 12 m (ESCORT_MAX_FALLBACK) from the raw point seen from above. A
+        ///          candidate within 1.5 m of the floor's height goes first, then the nearest to the raw point (seen from above).
+        ///       4. Nothing within 12 m, or the cap spent with no candidate: refused at once, with "Can't get there." and its voice line,
+        ///          before the order changes anything (the bot keeps doing what it was doing).
+        ///       The result is stored as TargetPos, so the walk and the arrival test use it. The raw point, the destination, the target's
+        ///       name and the order's one retry live in BotForkState.Escort. A fault in the resolver lets the order go ahead with the raw
+        ///       point, as before build 23. The menus pass the target's name in the command's Extensions ("McsFork.EscortName", a string
+        ///       McsValue; MCS copies Extensions into the context and serializes them for Fika); a command without one is named "the
+        ///       target".
+        ///    B. During the walk (inside CanGetPathToRun, for escorts only):
+        ///       B1. When the path from the player's position 2 s ahead and the single better-destination sample both fail, the walk
+        ///           tries the walkable ground nearest the player, then the bot's own position, as the start (the same acceptance test
+        ///           as the walk's own path) before it counts a failed path.
+        ///       B2. On the fifth failed path in a row a world escort runs rule A once more from the bot's walkable ground against the
+        ///           order's raw point, once per order. Found: TargetPos becomes it, the count of failures restarts and the walk goes on.
+        ///           Not found, or the retry already ran for this order: the walk gives up as before.
+        ///       B3. A BTR escort whose door point has no accepted path is sent to the navmesh ground within 2 m, then 4 m, of the door
+        ///           point that has a complete path from the bot, again on each refresh (nothing is cached: the BTR moves). Arrival counts
+        ///           at that ground while it is fresh (2 s after the last refresh set it), else at the door point. The 5-failure give-up
+        ///           stays.
+        ///    C. Diagnostics: the "escort:" lines below, and a Build 23 section in the log tools.
+        ///    D. The stamp reads v23 (ForkMinor 0, which it leaves out): "[C2/SAIN fork v23 mm:ss.s]". SETTINGS_VERSION stays 21: no
+        ///       setting was added and no default moved. The 12 m, the 24-query cap, the rings (2, 4, 8 and 12 m, 8 directions), the
+        ///       2 m "as given" radius, the floor cast and the BTR radii (2 m, 4 m) are tunables in Core/EscortTarget.cs, not settings;
+        ///       each is a judgment, not a measurement.
+        ///    Beyond the plan (the bot behavior session should look at them):
+        ///    - The plan says to stop at the first ring that yields a qualifying candidate and also that a candidate on the raw point's
+        ///      floor beats any on another floor even when nearer. Read literally together they stop at another floor's ground when
+        ///      same-floor ground lies one ring farther. Built: the first ring that yields a same-floor candidate ends the search; a ring
+        ///      that yields only another floor's candidates does not, and the nearest of those is used only when no same-floor ground
+        ///      is found within 12 m.
+        ///    - A ring's points are sampled at the raw point's height and, when a floor was found elsewhere, at the floor's too. A raw
+        ///      point in the air (a trigger 3 m up, a switch high on a wall) has navmesh only at the floor's height, so sampling at its
+        ///      own height alone would find nothing for exactly the points that need the search.
+        ///    - The 12 m limit and the ranking measure distance seen from above (horizontal), as the plan's "seen from above" says for
+        ///      the ranking; a point 5 m below the raw point is as near as one beside it.
+        ///    - Only path queries are counted against the cap; a navmesh point already tested (within 0.1 m) is not queried twice; the
+        ///      cap is per bot, since each bot's order resolves on its own.
+        ///    - A BTR escort's arrival counts at the fallback ground while it is in use (B3); the plan does not say where it counts.
+        ///    - "arrived" is written once per world escort order and at most once per 10 s for a BTR escort: MCS keeps the escort's intents
+        ///      for 3 s after an arrival and its arrival test (and its OnPosition voice line) runs again on every tick of them.
+        ///    - The "gave up" line names the target it gave up on.
+        ///    Seen, not changed:
+        ///    - Clear Area, the loot, quest, interaction and stationary-weapon proxy tasks and Go To share CanGetPathToRun's give-up; B1,
+        ///      B3 and the retry are limited to escorts (the order's own intents decide). Clear Area's points are generated waypoints
+        ///      (CommandUtils.GenerateClearAreaWaypoints) and the layer skips a stuck point itself, so it would gain little. The proxy
+        ///      tasks target raw object positions (a crate's RootTransform.position, an interactable's GetPos()) as the escorts did, and
+        ///      B1 does not apply to them (they path from the bot's own predicted position); the resolution of A and B2 would help to
+        ///      bring a bot near the object, but their arrival is the proxy logic's own reach test (GoToExcuteProxyActionLogic), not a
+        ///      2 m test, so ground within 12 m of an object is not the same as being able to use it.
+        ///    - MCS's 30 s auto-teleport during an escort (EndEscortToPointByWay) lands the bot near the player, not at the target
+        ///      (BotTeleport.LandingNear), and is unchanged.
+        ///    - The voice-menu option API passes only a position, so an escort given from it is named "the target" in the log; it is
+        ///      resolved all the same.
+        ///    Diagnostics (diagnostic log; both log tools print a Build 23 section; older logs print as before):
+        ///    - "escort: <bot> to <name> at (x, y, z): walkable as given, <n> path queries, <ms> ms"; or "...: <d> m away at (x, y, z)
+        ///      (floor below|nearby ground, same floor|nearby ground, other floor), <n> path queries, <ms> ms"; or "...: refused, no
+        ///      walkable ground within 12 m (<n> path queries), <ms> ms" ("neither you nor the bot stands near walkable ground" when
+        ///      neither has a start).
+        ///    - "escort: <bot> re-resolved from where it stands, <d> m from the destination at (x, y, z) (<kind>), <n> path queries,
+        ///      <ms> ms" (B2); "escort: <bot> gave up after <n> failed paths (target (x, y, z))"; "escort: <bot> arrived at (x, y, z)"
+        ///      with " (the BTR)" for a BTR escort; and (B3, at most one every 10 s per bot) "escort: <bot> to the BTR: no complete path
+        ///      to the door point (x, y, z), walking to ground <d> m from it at (x, y, z)".
+        ///    Records: no log line removed or repurposed; the "escort:" lines are new words. Schema-visible: an order that used to be
+        ///    walked to the raw point and given up on after 1.25 s is now refused at once, walked to nearby ground or retried, and a
+        ///    world escort now arrives within 2 m of walkable ground; its TargetPos is no longer the menu's raw point.
+        ///    Pooling:
+        ///    - Does NOT pool with v22 or earlier: escort outcomes (orders, refusals, arrivals, gave-up counts, where bots stood).
+        ///    - POOLS with v22 UNRESTRICTED: everything else (following, guarding, areas, Go To, the stances and the squad's fights; no
+        ///      other behaviour changed, and no setting or default moved).
+        ///    Falsifiers (written before any v23 raid):
+        ///    - A refusal that should not happen: an escort refused (an "escort: ... refused" line, or the bot saying "Can't get
+        ///      there.") or given up on ("gave up after") while walkable ground with a path from the player existed within 12 m on the
+        ///      target's floor, seen by the user or from a refusal line that names a target the user could walk to.
+        ///    - A destination too far off: a resolved destination more than 12 m from the raw point, or on another floor ("nearby
+        ///      ground, other floor") while same-floor ground was found. Read from the "escort:" lines.
+        ///    - The user: a bot stopping at a spot that does not get the user to the target (the wrong side of a wall or fence).
+        ///    - Too costly: an order's resolution (or the retry's) taking 10 ms or more, from the line's timing.
+        ///    - One arrival, once: more than one "arrived" line for one world escort order.
+        ///    Errors: any exception naming EscortTarget or the escort resolver ("(EscortTarget) failed").
+        ///    Gates that cannot see the game (what the harnesses do not reach): the physics casts, navmesh samples and path queries
+        ///    against real walls, doors, stairs and objects (the harness scripts its ground), how the bots walk to the chosen point, whether
+        ///    that point serves the target (only the user can say), the BTR's door point and ground in a raid, the voice line, and a Fika
+        ///    client's order carrying the target's name; TEST-BUILD-23.md lists what to watch for.
+        ///    Measured: nothing yet (no raid has run v23).
         /// </summary>
-        public const int ForkVersion = 22;
+        public const int ForkVersion = 23;
 
         /// <summary>
         /// The minor part of the behaviour version, added for build 21.1 (the user's numbering, 2026-11-30): a build numbered under

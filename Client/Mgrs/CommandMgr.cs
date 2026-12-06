@@ -442,6 +442,7 @@ namespace MiyakoCarryService.Client.Mgrs
                     resolver: () => new McsCommandContext 
                     { 
                         Position = lootData.RootTransform.position,
+                        Extensions = C2Sain.EscortOrders.NameEntry(lootData.Item.Name.McsLocalized()), // Fork v23: names the target in the escort's log line
                         ShouldCheckExclude = isTeam
                     }, shouldCheckExclude: isTeam);
             }
@@ -460,6 +461,7 @@ namespace MiyakoCarryService.Client.Mgrs
                     resolver: () => new McsCommandContext 
                     { 
                         Position = worldData.GetPos(),
+                        Extensions = C2Sain.EscortOrders.NameEntry(worldData.GetActionName()), // Fork v23: names the target in the escort's log line
                         ShouldCheckExclude = isTeam 
                     }, shouldCheckExclude: isTeam);
             }
@@ -749,6 +751,13 @@ namespace MiyakoCarryService.Client.Mgrs
         {
             var mcsBotPlayer = ctx.McsBotPlayer;
             var botOwner = mcsBotPlayer.AIData.BotOwner;
+            // Fork v23: the destination is made walkable here, once (C2Sain/EscortOrders.cs): the raw point of an exfil, a switch, a quest
+            // zone or an airdrop is often in the air or inside a wall. Refused with "Can't get there." when no walkable ground lies
+            // within 12 m of it, before anything else changes.
+            if (!C2Sain.EscortOrders.TryResolve(ctx, botOwner, out var escortTarget))
+            {
+                return;
+            }
             if (botOwner.Memory.HaveEnemy)
             {
                 botOwner.TalkMsg(new McsMsg
@@ -772,7 +781,7 @@ namespace MiyakoCarryService.Client.Mgrs
                 mcsBotPlayerData.IsLooting = false;
                 mcsBotPlayerData.SetIntent([Intents.ShouldFollowMe, Intents.ShouldKeepFormation], Intents.ShouldEscort);
                 mcsBotPlayerData.MoveResetRequested = true;
-                mcsBotPlayerData.TargetPos = ctx.Position;
+                mcsBotPlayerData.TargetPos = escortTarget; // Fork v23: the walkable destination (was the menu's raw point)
             }
         }
 

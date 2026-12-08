@@ -12,7 +12,9 @@
 // Called by TeamModes: BeginPlan when a squad's guard plan is made or remade (no plan yet, the player
 // moved, a contact report arrived or expired, or a bot died), PlanDefend and ShiftDefend (Defend Me,
 // still made in one frame), PlanArea and ShiftArea (fork v22: a held Go To or Hold Position area, which
-// is a Defend plan made at the area's anchor), BeginAnalysis (fork v21.1: Defend Me's trace of the ways in,
+// is a Defend plan made at the area's anchor; since fork v23.1 a Go To's and a member Hold Position's ring
+// covers only the front half of the area's facing and no outer bot covers a way behind the anchor),
+// BeginAnalysis (fork v21.1: Defend Me's trace of the ways in,
 // and since v22 an area's) and DescribePost for the diagnostic log's line per post; since fork v19
 // SquadDefend calls PlanSupport for a Defend Me helper's support spot, and the contact the guard plan
 // faces may be the squad's target. Uses Unity's navmesh
@@ -487,8 +489,13 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="ways">Fork v21.1: the squad's kept ways in that fit here, or null to put every bot on the ring.</param>
         /// <param name="keptBeside">Fork v21.1: "Defend Me: bots kept beside you"; at DefendOverflowSettings.KeepAll or above every bot stays on the ring.</param>
         /// <param name="split">Fork v21.1: filled with how the plan split the squad, for the plan header; may be null.</param>
+        /// <param name="facesFront">
+        /// Fork v23.1 (PlanArea's, never Defend Me's): the ring covers only the front half of <paramref name="look"/>
+        /// (GuardFormation.FrontYaws and FillFrontGaps) and no outer post covers a way behind it (DefendOverflow.Candidates).
+        /// </param>
         public static List<GuardPost> PlanDefend(Vector3 player, Vector3 look, int botCount, Vector3? threat, bool indoors,
-            IReadOnlyList<PlanDoor> doors = null, ApproachMap ways = null, int keptBeside = int.MaxValue, DefendSplit split = null)
+            IReadOnlyList<PlanDoor> doors = null, ApproachMap ways = null, int keptBeside = int.MaxValue, DefendSplit split = null,
+            bool facesFront = false)
         {
             var posts = new List<GuardPost>();
             if (botCount <= 0)
@@ -498,13 +505,14 @@ namespace MiyakoCarryService.Client.C2Sain
             CollectObjects(player, DEFEND_MAX + 2f, _syncObjects);
             // Fork v21.1: the ways in near you, and how many bots may cover them from outside; none without the kept analysis.
             var slots = ways != null ? DefendOverflow.Slots(indoors, botCount, keptBeside, _overflow) : 0;
-            var near = slots > 0 ? DefendOverflow.Candidates(ways, ToV3(player), _overflow) : null;
+            var lookYaw = GuardFormation.YawOf(look.x, look.z);
+            var near = slots > 0 ? DefendOverflow.Candidates(ways, ToV3(player), _overflow, facesFront ? lookYaw : (float?)null) : null;
             Vector3 start = default;
             var onNavMesh = near != null && near.Count > 0 && TryStartPoint(player, out start);
             var spots = new DefendSpots
             {
-                Player = player, LookYaw = GuardFormation.YawOf(look.x, look.z), Threat = threat, Indoors = indoors, Doors = doors, Ways = ways,
-                Posts = posts, OnNavMesh = onNavMesh, Start = start,
+                Player = player, LookYaw = lookYaw, FrontOnly = facesFront, Threat = threat, Indoors = indoors, Doors = doors,
+                Ways = ways, Posts = posts, OnNavMesh = onNavMesh, Start = start,
             };
             var outer = DefendOverflow.Assign(botCount, slots, near, spots, out var noSpot);
             if (split != null)
@@ -529,10 +537,12 @@ namespace MiyakoCarryService.Client.C2Sain
         /// </summary>
         /// <param name="anchor">The area's anchor.</param>
         /// <param name="facingYaw">The area's facing (HeldArea.FacingYaw).</param>
+        /// <param name="facesFront">Fork v23.1: the area's ring covers only the front half of its facing (AreaRules.FacesFront).</param>
         public static List<GuardPost> PlanArea(Vector3 anchor, float facingYaw, int botCount, Vector3? threat, bool indoors,
-            IReadOnlyList<PlanDoor> doors = null, ApproachMap ways = null, int keptBeside = int.MaxValue, DefendSplit split = null)
+            IReadOnlyList<PlanDoor> doors = null, ApproachMap ways = null, int keptBeside = int.MaxValue, DefendSplit split = null,
+            bool facesFront = false)
         {
-            var posts = PlanDefend(anchor, Facing(facingYaw), botCount, threat, indoors, doors, ways, keptBeside, split);
+            var posts = PlanDefend(anchor, Facing(facingYaw), botCount, threat, indoors, doors, ways, keptBeside, split, facesFront);
             foreach (var post in posts)
             {
                 post.Kind = AREA_KIND;
@@ -573,6 +583,8 @@ namespace MiyakoCarryService.Client.C2Sain
         {
             public Vector3 Player;
             public float LookYaw;
+            /// <summary>Fork v23.1: a front-facing area's plan: the ring covers the front half of LookYaw only.</summary>
+            public bool FrontOnly;
             public Vector3? Threat;
             public bool Indoors;
             public IReadOnlyList<PlanDoor> Doors;
@@ -593,11 +605,14 @@ namespace MiyakoCarryService.Client.C2Sain
                 return search != null && search.Spots.Count > 0;
             }
 
-            /// <summary>The ring: every bot without a way in to cover, spread as build 21 spreads the squad.</summary>
+            /// <summary>
+            /// The ring: every bot without a way in to cover, spread as build 21 spreads the squad; since fork v23.1 over the front
+            /// half of the facing only for a front-facing area (GuardFormation.FrontYaws).
+            /// </summary>
             public void PlanRing(int bots)
             {
                 var window = DefendWindow(bots);
-                _ringYaws = GuardFormation.EvenYaws(bots, LookYaw);
+                _ringYaws = FrontOnly ? GuardFormation.FrontYaws(bots, LookYaw) : GuardFormation.EvenYaws(bots, LookYaw);
                 foreach (var yaw in _ringYaws)
                 {
                     AddIfFound(Posts, BestSpot(_syncObjects, Player, yaw, window, DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend", lineYaw: LookYaw, doors: Doors));
@@ -612,10 +627,13 @@ namespace MiyakoCarryService.Client.C2Sain
                 return post != null;
             }
 
-            /// <summary>A bot no way in could take joins the ring, in the widest gap, where it sees no outer bot through a way in.</summary>
+            /// <summary>
+            /// A bot no way in could take joins the ring, in the widest gap, where it sees no outer bot through a way in; since fork
+            /// v23.1 in a front-facing area the widest gap of the front half (GuardFormation.FillFrontGaps).
+            /// </summary>
             public void FillRing(int planned, int total)
             {
-                var gaps = GuardFormation.FillGaps(_ringYaws, total, LookYaw);
+                var gaps = FrontOnly ? GuardFormation.FillFrontGaps(_ringYaws, total, LookYaw) : GuardFormation.FillGaps(_ringYaws, total, LookYaw);
                 for (var i = planned; i < gaps.Count; i++)
                 {
                     AddIfFound(Posts, BestSpot(_syncObjects, Player, gaps[i], DefendWindow(total), DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend",
@@ -1810,10 +1828,11 @@ namespace MiyakoCarryService.Client.C2Sain
         /// right of your view, with cover (bush); walk 11 m". Flags a post the bot has no complete navmesh
         /// path to, since the bot then stops short of it. Since fork v21 a doorway post's line ends with the doorway it watches and
         /// its tag (DoorStack.PostText); since fork v21.1 a Defend Me outer post's walk is followed by "(outside, doorway, 5 routes)"
-        /// (DefendOverflow.PostText), before any doorway words. Runs one path query.
+        /// (DefendOverflow.PostText), before any doorway words; since fork v23.1 a held area's post line ends with where it watches
+        /// against the area's facing (AreaRules.WatchClause). Runs one path query.
         /// </summary>
         /// <param name="player">The player's position when the plan was made.</param>
-        /// <param name="look">The player's view direction then.</param>
+        /// <param name="look">The player's view direction then; for a held area's post, the area's facing.</param>
         /// <param name="botPos">The bot's position.</param>
         /// <param name="post">The bot's post, or null when the plan left it without one.</param>
         internal static string DescribePost(Vector3 player, Vector3 look, Vector3 botPos, GuardPost post)
@@ -1846,7 +1865,10 @@ namespace MiyakoCarryService.Client.C2Sain
             return $"{post.Kind} post {toPost.magnitude:0} m from you, {Mathf.Abs(angle):0} deg {(angle >= 0f ? "right" : "left")} of your view, "
                 + $"{(post.Covered ? "with" : "without")} cover ({C2Nav.DescribeCover(post.Spot, post.Watch)}); {walk}"
                 + (post.Outer != null ? DefendOverflow.PostText(post.Outer) : "")
-                + DoorStack.PostText(post.Tag, post.Doorway, post.WatchesDoorway, fromDoor.magnitude, offAxis);
+                + DoorStack.PostText(post.Tag, post.Doorway, post.WatchesDoorway, fromDoor.magnitude, offAxis)
+                + (post.Kind == AREA_KIND
+                    ? AreaRules.WatchClause(GuardFormation.YawOf(post.Watch.x, post.Watch.z), GuardFormation.YawOf(look.x, look.z))
+                    : "");
         }
 
         /// <summary>Adds a post when one was found.</summary>

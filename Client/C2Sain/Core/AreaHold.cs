@@ -20,7 +20,12 @@
 //   area: no ways in known at area <id>, tracing
 //   area: traced the ways in at area <id>: <n> way(s) in; <timing>
 //   area: could not trace the ways in at area <id>; <timing>
-// The area's plan lines are TeamModes' ("area plan for <player>'s area <id>: ...", "area shift for <bot>: ...").
+// The area's plan lines are TeamModes' ("area plan for <player>'s area <id>: ...", "area shift for <bot>: ..."). Since fork v23.1
+// a plan header ends with "; front-facing ring" or "; full ring" (RingText) and an area post line with where the post watches,
+// ", watching 30 deg left of the area's front" or ", watching the area's front" (WatchClause).
+//
+// Since fork v23.1 (PLAN-BUILD-23.1.md) a Go To area and a member Hold Position watch the way the order faced (FacesFront), and a
+// bot's shuffle in an area is rolled for the whole squad's living bots, not the area's (ShuffleCount).
 //
 // Why (PLAN-BUILD-22.md, the user's request of 2026-11-30): "update the "Go to" and "Hold position" commands to act as if a
 // "Defend Me" area was placed, except it does not get removed when the player leaves its proximity. Normal operation will resume
@@ -596,6 +601,54 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         public static V3 HoldAnchor(bool team, V3 player, V3 bot)
         {
             return team ? player : bot;
+        }
+
+        /// <summary>
+        /// Fork v23.1 (PLAN-BUILD-23.1.md A1): whether an area's ring covers only the front half of its facing
+        /// (GuardFormation.FrontYaws), so its bots watch the way the order faced: every Go To area and a member Hold Position. A team
+        /// Hold Position is anchored where the player stands and keeps the ring all round them.
+        /// </summary>
+        /// <param name="origin">The order.</param>
+        /// <param name="team">A team order.</param>
+        public static bool FacesFront(AreaOrigin origin, bool team)
+        {
+            return origin == AreaOrigin.GoTo || !team;
+        }
+
+        /// <summary>
+        /// Fork v23.1 (PLAN-BUILD-23.1.md B1): the squad size an area bot's shuffle rolls with (DefendShuffle.Tick's livingBots):
+        /// every living carry bot of the squad, wherever it is, so the last-bot-alive chance applies only to the last bot alive. Never
+        /// fewer than the bots of its own area, which also stands in while the squad is not counted yet (0). Up to fork v23 the
+        /// area's bot count was passed, so a bot alone in its area moved at the solo chance, every 3.9 s in the v23 raids of
+        /// 2026-12-07 against 15.3 s for bots sent together.
+        /// </summary>
+        /// <param name="squadLiving">The squad's living carry bots at the last squad tick, or 0 when not counted.</param>
+        /// <param name="areaBots">The living bots of the area.</param>
+        public static int ShuffleCount(int squadLiving, int areaBots)
+        {
+            return Math.Max(squadLiving, areaBots);
+        }
+
+        /// <summary>Fork v23.1: the end of an area plan's header, naming its ring: "; front-facing ring" or "; full ring".</summary>
+        public static string RingText(bool front)
+        {
+            return front ? "; front-facing ring" : "; full ring";
+        }
+
+        /// <summary>
+        /// Fork v23.1 (PLAN-BUILD-23.1.md A7): the end of an area post's line, saying where its watch points against the area's
+        /// facing: ", watching 30 deg left of the area's front", ", watching 30 deg right of the area's front" or, within half a
+        /// degree, ", watching the area's front". The log tools read these words (append, never reword).
+        /// </summary>
+        /// <param name="watchYaw">The yaw the post watches.</param>
+        /// <param name="facingYaw">The area's facing.</param>
+        public static string WatchClause(float watchYaw, float facingYaw)
+        {
+            var off = GuardFormation.SignedAngle(facingYaw, watchYaw);
+            var degrees = Math.Abs(off).ToString("0", CultureInfo.InvariantCulture);
+            return degrees == "0"
+                ? ", watching the area's front"
+                : ", watching " + degrees + " deg " + (off > 0f ? "right" : "left") + " of the area's front";
         }
 
         /// <summary>The horizontal unit view direction of a yaw (GuardFormation's convention: 0 toward +Z, 90 toward +X).</summary>

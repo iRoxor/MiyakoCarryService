@@ -12,8 +12,9 @@
 //
 // With "Debug: diagnostic log" on it writes, to the BepInEx log, the "area:" lines (words in Core/AreaHold.cs), one plan per area
 // change ("area plan for <player>'s area <id>: ...", in the Defend plan's format, its distances and views from the area's anchor,
-// with a "plan timing:" line) and "area shift for <bot>: ..." (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and
-// mcs_fork_log_summary.py). Reads and writes no files.
+// with a "plan timing:" line) and "area shift for <bot>: ..." (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
+// mcs_fork_log_summary.py and mcs_area_facing.py; since fork v23.1 the plan header ends with its ring and each area post line with
+// where the post watches). Reads and writes no files.
 
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -225,7 +226,9 @@ namespace MiyakoCarryService.Client.C2Sain
             }
 
             var atSpot = fork != null ? fork.Arrival.Arrived : Vector3.Distance(bot.Position, post.Spot) <= DEFEND_AT_SPOT;
-            if (fork != null && fork.DefendShift.Tick(Time.time, atSpot, _areaMembers.Count, _shiftSettings))
+            // Fork v23.1: the squad's living bots, not the area's: a bot alone in its area is the last bot alive only when it is.
+            if (fork != null && fork.DefendShift.Tick(Time.time, atSpot, AreaRules.ShuffleCount(entry.LivingBots, _areaMembers.Count),
+                _shiftSettings))
             {
                 _otherPosts.Clear();
                 var ringBots = _areaMembers.Count;
@@ -267,10 +270,12 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Every squad tick: dead bots leave their areas, each living bot's fork state names the area it holds (a bot whose area
         /// changed forgets its spot), an area bot keeps MCS's ShouldHoldPosition intent (so every "on a command of its own" test holds
-        /// for it, whatever non-command code removed it), and ended areas' states go. Expects _members to hold the squad's living bots.
+        /// for it, whatever non-command code removed it), and ended areas' states go. Since fork v23.1 it also keeps the squad's
+        /// living count (Entry.LivingBots). Expects _members to hold the squad's living bots.
         /// </summary>
         private static void SyncAreas(Entry entry, Player player)
         {
+            entry.LivingBots = _members.Count;
             _aliveIds.Clear();
             foreach (var member in _members)
             {
@@ -467,8 +472,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Plans an area's spots for the bots in _areaMembers (GuardPlanner.PlanArea, in one frame as a Defend plan) and gives each the
         /// spot that keeps their total walk shortest; the ways in come from the area's trace or the squad's kept analysis when one fits
-        /// the anchor (AreaWaysFor, which may start a trace instead). With the diagnostic log on, writes the plan in the Defend plan's
-        /// format under "area plan for &lt;player&gt;'s area &lt;id&gt;".
+        /// the anchor (AreaWaysFor, which may start a trace instead). Since fork v23.1 a Go To's and a member Hold Position's plan
+        /// faces front (AreaRules.FacesFront). With the diagnostic log on, writes the plan in the Defend plan's format under "area plan
+        /// for &lt;player&gt;'s area &lt;id&gt;", its header ending with the ring it used.
         /// </summary>
         private static GuardPlanState MakeAreaPlan(Entry entry, AreaState state, Player player, Vector3? threat, int reportId, bool heard,
             string facing, int kept)
@@ -484,11 +490,12 @@ namespace MiyakoCarryService.Client.C2Sain
             var doors = AreaDoors(state, anchor, _areaMembers);
             var ways = AreaWaysFor(entry, state, anchor, look, kept);
             var split = new DefendSplit { Bots = _areaMembers.Count, Kept = kept };
+            var front = AreaRules.FacesFront(area.Origin, area.Team);
             var clock = Stopwatch.StartNew();
             List<GuardPost> posts;
             using (ForkCost.Begin(CostKind.Defend))
             {
-                posts = GuardPlanner.PlanArea(anchor, area.FacingYaw, _areaMembers.Count, threat, state.Indoors, doors, ways, kept, split);
+                posts = GuardPlanner.PlanArea(anchor, area.FacingYaw, _areaMembers.Count, threat, state.Indoors, doors, ways, kept, split, front);
             }
             clock.Stop();
             AssignPosts(_areaMembers, posts, plan);
@@ -496,7 +503,7 @@ namespace MiyakoCarryService.Client.C2Sain
             {
                 McsLogger.LogInfo($"[{ForkLog.Tag}] area plan for {AreaRules.PlanSubject(player.Profile?.Nickname, area)}: {(state.Indoors ? "indoors" : "outdoors")}, "
                     + $"{posts.Count} post(s) for {_areaMembers.Count} bot(s){facing ?? (threat.HasValue ? (heard ? ", facing a heard sound" : ", facing a contact report") : "")}"
-                    + split.Text() + AREA_PLAN_NOTE);
+                    + split.Text() + AREA_PLAN_NOTE + AreaRules.RingText(front));
                 LogPlanBody(_areaMembers, anchor, look, plan, null,
                     SliceReport.Format(SliceStats.OneFrame(clock.Elapsed.TotalMilliseconds, PlanPhase.Spots)), doors);
             }

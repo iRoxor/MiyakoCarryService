@@ -25,7 +25,8 @@
 //     watch from it. A bot counts as at its post or spot within 1.25 m, or once it
 //     stalls within 3 m of it (Core/ArrivalWatch.cs, since fork v7);
 //   - with no post or spot, fall back to a follow spot near the player (a held area's
-//     bot: near its anchor, never the player).
+//     bot: near its anchor, never the player, and since fork v23.1 watching the area's
+//     facing for a Go To or a member Hold Position).
 // Since fork v21, with "Guard: keep doorways clear" on, follow spots stay out of
 // door zones, and a bot that DoorwayClear finds standing in a doorway walks back to
 // its post (once per post) or gives it up for a follow spot until its plan offers
@@ -314,7 +315,8 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
 
         /// <summary>
         /// Fallback when the bot's plan has no post for it: a follow spot near the player (fork v22: near its area's anchor),
-        /// watching away from them; since fork v21 outside the door zones. Writes the result to the fork state.
+        /// watching away from them; since fork v21 outside the door zones. Since fork v23.1 a bot of a front-facing area
+        /// (AreaRules.FacesFront) watches the area's facing instead, with or without a follow spot. Writes the result to the fork state.
         /// </summary>
         private void PickFollowSpot(BotForkState fork, Vector3 leadPos)
         {
@@ -323,6 +325,8 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
             fork.GuardSpotForPlayer = leadPos;
             fork.GuardPose = DoorStack.WATCH_POSE;
             fork.GuardPostTag = PostTag.None;
+            var area = fork.Area;
+            var front = area != null && AreaRules.FacesFront(area.Origin, area.Team) ? GuardPlanner.Facing(area.FacingYaw) : (Vector3?)null;
             if (C2Nav.TryPickFollowSpot(leadPos, BotOwner.Position, out var followSpot, out _,
                 TeamModes.DoorsAround(McsBotPlayerData?.McsAILeadPlayer, BotOwner)))
             {
@@ -330,10 +334,14 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
                 away.y = 0f;
                 fork.HasGuardSpot = true;
                 fork.GuardSpot = followSpot;
-                fork.GuardOutward = away;
+                fork.GuardOutward = front ?? away;
                 return;
             }
             fork.HasGuardSpot = false;
+            if (front != null)
+            {
+                fork.GuardOutward = front.Value;
+            }
         }
 
         /// <summary>Ends a guard move on arrival or at the next evaluation.</summary>

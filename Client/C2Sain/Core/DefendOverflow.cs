@@ -265,15 +265,22 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>
         /// The ways in an outer bot may cover, busiest first (the map's order among equals): doorways, hallways and openings (stairs
         /// lead to another floor) whose point lies within Reach m (seen from above) of the player and within HeightFromPlayer m of
-        /// their floor.
+        /// their floor. Since fork v23.1 (PLAN-BUILD-23.1.md A4) a front-facing area's plan, made with its anchor as the player, also
+        /// leaves out the ways whose point lies more than 90 degrees off its facing seen from the anchor, so no outer bot covers a
+        /// way behind it; Defend Me and a team Hold Position pass no facing.
         /// </summary>
-        public static List<WayIn> Candidates(ApproachMap map, V3 player, DefendOverflowSettings settings)
+        /// <param name="map">The ways in traced around the spot.</param>
+        /// <param name="player">Where the plan is made: the player, or an area's anchor.</param>
+        /// <param name="settings">Tunables.</param>
+        /// <param name="frontYaw">A front-facing area's facing, or null to keep every way (the default).</param>
+        public static List<WayIn> Candidates(ApproachMap map, V3 player, DefendOverflowSettings settings, float? frontYaw = null)
         {
             var list = new List<WayIn>();
             foreach (var way in map.Ways)
             {
                 if (way.Kind == ApproachKind.Stairs || !(Flat(way.Point, player) <= settings.Reach)
-                    || !(Math.Abs(way.Point.Y - player.Y) <= settings.HeightFromPlayer))
+                    || !(Math.Abs(way.Point.Y - player.Y) <= settings.HeightFromPlayer)
+                    || (frontYaw.HasValue && Behind(way.Point, player, frontYaw.Value)))
                 {
                     continue;
                 }
@@ -596,6 +603,12 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             var x = way.Outward.X * cos + way.Outward.Z * sin;
             var z = -way.Outward.X * sin + way.Outward.Z * cos;
             return new V3(way.Way.Point.X + x * distance, way.Way.Point.Y, way.Way.Point.Z + z * distance);
+        }
+
+        /// <summary>Fork v23.1: whether a point lies more than 90 degrees off a facing, seen from above from <paramref name="from"/>.</summary>
+        private static bool Behind(V3 point, V3 from, float frontYaw)
+        {
+            return GuardFormation.AngleBetween(GuardFormation.YawOf(point.X - from.X, point.Z - from.Z), frontYaw) > GuardFormation.FRONT_ARC;
         }
 
         /// <summary>The horizontal distance between two points.</summary>

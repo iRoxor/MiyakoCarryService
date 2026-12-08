@@ -185,6 +185,12 @@ namespace MiyakoCarryService.Client.C2Sain
             /// <summary>Fork v22: which bots hold which Go To or Hold Position area (Core/AreaHold.cs).</summary>
             public readonly AreaBook Areas = new();
 
+            /// <summary>
+            /// Fork v23.1: the squad's living carry bots, wherever they are, as counted by the last squad tick; 0 until one ran. An area
+            /// bot's shuffle rolls with it (TeamModesAreas.cs: written by SyncAreas, read by GetAreaPost).
+            /// </summary>
+            public int LivingBots;
+
             /// <summary>Fork v22: each held area's plan, help state, door zones, ways in and trace, by area id (TeamModesAreas.cs).</summary>
             public readonly Dictionary<int, AreaState> AreaStates = new();
         }

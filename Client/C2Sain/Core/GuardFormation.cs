@@ -1,7 +1,8 @@
 // GuardFormation.cs -- the geometry of a guard detail that needs no Unity: where the posts point,
 // how wide a sector a post may move within to find cover (ChooseWindow), which bot takes which post,
 // and how navmesh routes leaving the player's surroundings group into approaches (doorways,
-// hallways, stairwells).
+// hallways, stairwells). Since fork v23.1 also the sectors of a front-facing area, which cover only
+// the half in front of the area's facing (FrontYaws, FillFrontGaps).
 //
 // Used by GuardPlanner (C2Sain/GuardPlanner.cs), which TeamModes calls when a squad's guard plan is
 // (re)made. Unity-free so the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can
@@ -93,6 +94,39 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             return yaws;
         }
 
+        /// <summary>Half the width (degrees) of the front arc of a front-facing area: its facing +/- this.</summary>
+        public const float FRONT_ARC = 90f;
+
+        /// <summary>Degrees by which one gap must exceed another to count as wider, so equal gaps tie despite float rounding.</summary>
+        private const float GAP_TIE = 0.01f;
+
+        /// <summary>
+        /// Fork v23.1 (PLAN-BUILD-23.1.md A2): yaws of <paramref name="count"/> ring posts of a front-facing area, spread evenly over
+        /// the front half of <paramref name="facingYaw"/> (F - 90 + 180 (i + 0.5) / N): one bot watches F, two F +/- 45, three F and
+        /// F +/- 60, four F +/- 22.5 and F +/- 67.5.
+        ///
+        /// Why: an area's plan is a Defend Me plan at its anchor, so up to fork v23 its ring was <see cref="EvenYaws"/>', built around
+        /// the player's own view, which leaves the front to the player. A Go To's facing runs from the player to the anchor, so a lone
+        /// bot watched back at the player. In the five v23 raids of 2026-12-07 a bot sent alone with Go To faced its area's back
+        /// quarter 55% and its front quarter 8% of 2,918 s at its post, and bots sent together 29% and 25% of 2,149 s.
+        /// </summary>
+        /// <param name="count">Bots on the ring.</param>
+        /// <param name="facingYaw">The area's facing.</param>
+        public static float[] FrontYaws(int count, float facingYaw)
+        {
+            if (count <= 0)
+            {
+                return Array.Empty<float>();
+            }
+            var yaws = new float[count];
+            var step = 2f * FRONT_ARC / count;
+            for (var i = 0; i < count; i++)
+            {
+                yaws[i] = Normalize(facingYaw - FRONT_ARC + step * (i + 0.5f));
+            }
+            return yaws;
+        }
+
         /// <summary>Yaw a lone guard watches: the player's back.</summary>
         public static float SoloYaw(float lookYaw)
         {
@@ -162,6 +196,13 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         {
             var d = Math.Abs(Normalize(a) - Normalize(b));
             return d > 180f ? 360f - d : d;
+        }
+
+        /// <summary>The turn from one yaw to another, in (-180, 180] degrees: positive is clockwise seen from above (to the right).</summary>
+        public static float SignedAngle(float from, float to)
+        {
+            var d = Normalize(to - from);
+            return d > 180f ? d - 360f : d;
         }
 
         /// <summary>A yaw wrapped into [0, 360).</summary>
@@ -272,6 +313,51 @@ namespace MiyakoCarryService.Client.C2Sain.Core
                     }
                 }
                 yaws.Add(bestMid);
+            }
+            return yaws;
+        }
+
+        /// <summary>
+        /// Fork v23.1 (PLAN-BUILD-23.1.md A3): <see cref="FillGaps"/> for a front-facing area. The front arc F - 90 ... F + 90 is a
+        /// line, not a circle: the gaps are those between neighbouring yaws and from each end of the arc to the yaw nearest it, and
+        /// each new yaw goes in the middle of the widest, the one nearer F - 90 when two are as wide. With no yaws to start from, the
+        /// first is the facing itself. A given yaw outside the arc counts as lying at its nearer end.
+        /// </summary>
+        /// <param name="taken">The ring's yaws so far.</param>
+        /// <param name="count">How many yaws there should be.</param>
+        /// <param name="facingYaw">The area's facing.</param>
+        public static List<float> FillFrontGaps(IReadOnlyList<float> taken, int count, float facingYaw)
+        {
+            var yaws = new List<float>();
+            foreach (var y in taken)
+            {
+                yaws.Add(Normalize(y));
+            }
+            if (yaws.Count == 0 && count > 0)
+            {
+                yaws.Add(Normalize(facingYaw));
+            }
+            while (yaws.Count < count)
+            {
+                // Offsets from the facing, the arc's two ends among them, ascending.
+                var offsets = new List<float> { -FRONT_ARC, FRONT_ARC };
+                foreach (var y in yaws)
+                {
+                    offsets.Add(Math.Max(-FRONT_ARC, Math.Min(FRONT_ARC, SignedAngle(facingYaw, y))));
+                }
+                offsets.Sort();
+                var bestGap = -1f;
+                var bestMid = 0f;
+                for (var i = 0; i + 1 < offsets.Count; i++)
+                {
+                    var gap = offsets[i + 1] - offsets[i];
+                    if (gap > bestGap + GAP_TIE)
+                    {
+                        bestGap = gap;
+                        bestMid = offsets[i] + gap * 0.5f;
+                    }
+                }
+                yaws.Add(Normalize(facingYaw + bestMid));
             }
             return yaws;
         }

@@ -1731,6 +1731,108 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    that point serves the target (only the user can say), the BTR's door point and ground in a raid, the voice line, and a Fika
         ///    client's order carrying the target's name; TEST-BUILD-23.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v23).
+        /// 23.1 (2026-12-07) Test build 23.1 (ForkVersion 23, ForkMinor 1): a bot holding a Go To area, or the area of its own Hold
+        ///    Position, watches the way it was sent instead of back at the player, and a bot alone in an area shuffles at the squad's
+        ///    rate. A bugfix build, built on build 23 (commit e4e81ec8) from miyako-carry-service/PLAN-BUILD-23.1.md (the bot behavior
+        ///    session's plan of 2026-12-07). Defend Me and the team Hold Position are unchanged (build 24's subject).
+        ///    The user's report (2026-12-07): "Something I've noticed is that when I use the "Go to" command, the bots do find a
+        ///    position in the area they were commanded to defend at, but they seem to have a weird tendency to look in my direction,
+        ///    and they've been crept up on by enemies on two occasions from what I saw."
+        ///    Evidence (evidence 2026-12-07-build-23-raids: five v23 raids, Shoreline x3 and Customs x2, with the fork log and Raid
+        ///    Review's positions). Facing is Raid Review's body yaw while the bot stood at its post (C2Sain:Area or AreaFromCover);
+        ///    front is the area's facing, back its opposite (toward where the player stood); each quarter is 90 degrees wide, so random
+        ///    facing would give 25% front, 25% back and 50% flanks.
+        ///      Go To area           at the post  back  front  flanks  post on your side  walking  one shift every
+        ///      one bot sent alone       2,918 s   55%     8%     37%                80%      31%            3.9 s
+        ///      bots sent together       2,149 s   29%    25%     46%                47%      13%           15.3 s
+        ///    .for-claude-to-reference/tools/mcs_area_facing.py reproduces it; it prints 81% for the lone bot's "post on your side"
+        ///    (80.51%) and 13.5 s for the bots together with paused time left out (15.3 s counts it: raids 3 and 4 had about 73 s and
+        ///    66 s paused).
+        ///    The enemies who got close, all on Customs (raid 5, fork clock):
+        ///    - 09:30-09:52: a Scav walked straight in from the front of 冉星's and Xiaowang #5945's areas (about 25 degrees off 冉星's
+        ///      front, 20-50 degrees off #5945's). Both bots faced mostly backward (90-180 degrees off the front, usually over 150).
+        ///      冉星 first heard him at 8 m, 12 s after he came within 30 m; nobody saw him until #5945 heard him at 10 m and opened
+        ///      fire at about 7 m; he got within about 5 m before he died.
+        ///    - 13:20-13:31: the same, a Scav from the front while both bots faced back (134-178 degrees off); 冉星 heard him at 16 m
+        ///      and opened fire half a second later.
+        ///    - 05:46-06:36: different. A Scav stood about 10 m from 冉星 and #5945 for about 40 s; they heard him talk twice and
+        ///      turned toward him but never saw him (something solid was in the way, possibly the KAMAZ truck their posts used as
+        ///      cover, or a wall); the hold kept them at their posts (SAIN's Search vetoed, "defend: holding the spot") and the
+        ///      player shot him.
+        ///    No carry bot lost health in any of the five raids (440 HP throughout, but for a 2-4 HP drop at 04:10 in raid 5).
+        ///    The code at e4e81ec8:
+        ///    - An area's plan is a Defend Me plan at the anchor (GuardPlanner.PlanArea is PlanDefend around the anchor), the area's
+        ///      facing F playing the player's view. DefendSpots.PlanRing took GuardFormation.EvenYaws(N, F), which goes all the way
+        ///      round: one bot F+180, two F+-90, three F+60, F+180 and F+300, four F+-45 and F+-135. It offsets the sectors from the
+        ///      view so that no post stands in the player's line of fire, and a lone guard watches the player's back, leaving the
+        ///      player's front to the player. Each post watches its sector wherever its spot landed (the window DefendWindow(N) is
+        ///      180/N, so a lone bot's spot may be anywhere around the point and still watch F+180).
+        ///    - For a Go To, F runs from the player to the anchor, so F+180 points from the point back at the player; for a member
+        ///      Hold Position F is the bot's own view, so a lone holding bot watched behind itself.
+        ///    - The look scan holds each look 2-4 s within 70 degrees of the watch direction (the most open of 5 tries); every 4th
+        ///      look is a 1.5 s check behind within 30 degrees of the opposite direction.
+        ///    - FillRing added the bots no way in took through GuardFormation.FillGaps (the widest gap all the way round), and an area
+        ///      bot with no post (McsGuardLayer.PickFollowSpot) watched away from the anchor, toward the player whenever the spot was on
+        ///      the player's side (3 times in these raids).
+        ///    - TeamModesAreas.GetAreaPost passed the area's member count to DefendShuffle.Tick as the living bots, so a bot alone in
+        ///      its area rolled SoloMoveChance (0.8 every 2-3 s), the chance meant for the last carry bot alive.
+        ///    Changed (rules in Core/GuardFormation.cs, Core/AreaHold.cs and Core/DefendOverflow.cs, which the logic harness drives;
+        ///    the game side in GuardPlanner.cs, TeamModes.cs, TeamModesAreas.cs and Layers/McsGuardLayer.cs):
+        ///    A. A front-facing area (AreaRules.FacesFront: every Go To area and a member Hold Position; a team Hold Position is
+        ///       anchored where the player stands and keeps build 22's full ring around the player):
+        ///       - The ring's N sectors cover the front half, F - 90 + 180 (i + 0.5) / N (GuardFormation.FrontYaws): one bot F, two
+        ///         F+-45, three F and F+-60, four F+-22.5 and F+-67.5. The windows, the spot scoring and cover, the line-of-fire
+        ///         keep-out (F +- 20 degrees seen from the anchor) and the sector watch are unchanged, so bots set up beside and ahead
+        ///         of the point and watch away from the player.
+        ///       - Ring bots added later stay in front (GuardFormation.FillFrontGaps: the arc F-90 .. F+90 taken as a line, the new
+        ///         yaw in the middle of the widest gap, between neighbours or between an end of the arc and the nearest yaw; a tie
+        ///         goes to the gap nearer F-90; with nothing taken the first yaw is F).
+        ///       - A way in whose point is more than 90 degrees off F, seen from the anchor, is not offered to an outer bot
+        ///         (DefendOverflow.Candidates' optional facing yaw, on the area path only).
+        ///       - A bot with no post watches F instead of away from the anchor.
+        ///       - Unchanged: AreaRules.FacingYaw, the shifts (which keep each post's sector), the help calls (an enemy behind still
+        ///         has an owner), threat turning, the look scan and its check behind, the team Hold Position, Defend Me and guarding.
+        ///       - Area post lines (plans and shifts) end with ", watching the area's front" or ", watching <n> deg right|left of the
+        ///         area's front"; Defend Me's lines are byte-identical.
+        ///    B. GetAreaPost passes DefendShuffle.Tick the squad's living carry bots (kept by SyncAreas in Entry.LivingBots at the
+        ///       last squad tick; AreaRules.ShuffleCount takes the larger of it and the area's members, so the area's own count stands
+        ///       in until one is known), so only the last bot alive shuffles at SoloMoveChance. Defend Me keeps its own count, the
+        ///       bots defending the player.
+        ///    C. Tools: a Build 23.1 section in mcs_fork_log_summary.py and mcs_cohesion_stats.py (area plans by ring, the area posts
+        ///       watching within 90 degrees of the front, area shifts per bot-minute alone and together) and the Raid Review facing
+        ///       tool mcs_area_facing.py.
+        ///    D. The stamp reads v23.1: "[C2/SAIN fork v23.1 mm:ss.s]". SETTINGS_VERSION stays 21: no setting was added and no default
+        ///       moved.
+        ///    Beyond the plan (the bot behavior session should look at them):
+        ///    - An area plan's header ends "; front-facing ring" or "; full ring" (AreaRules.RingText), so the log tools can tell the
+        ///      two kinds apart.
+        ///    - A front-facing area's bot with no post watches F even when no spot near the anchor was found for it at all.
+        ///    - A front-facing area's header counts "ways in near you" over the ways in front only.
+        ///    - B's count lives in Core (AreaRules.ShuffleCount), so the harness drives it.
+        ///    Diagnostics: the two notes above on area plan headers and post lines. No log line is removed or repurposed; the words
+        ///    are appended, and Defend Me's, guard and follow lines read as before.
+        ///    Pooling:
+        ///    - Does NOT pool with v23 or earlier: anything measured while bots hold a Go To or a member Hold Position area (where the
+        ///      posts are, where the bots look, shift rates, walking time and fights at an area).
+        ///    - POOLS with v23 UNRESTRICTED: everything else, the team Hold Position areas and Defend Me included (their plans are
+        ///      unchanged; B changes nothing for them unless a team hold has a single member while other bots live elsewhere: pool that
+        ///      case with care).
+        ///    Falsifiers (written before any v23.1 raid; measured with mcs_area_facing.py over at least 10 minutes of lone-bot Go To
+        ///    post time):
+        ///    - The facing did not take: a lone Go To bot faces its area's back quarter more than 20% of the time (it was 55%) or its
+        ///      front quarter less than 30% (it was 8%); bots together: back more than 20% (it was 29%). Any of these means something
+        ///      other than the plan's sector is turning them (SAIN's own looks, the scan's preference for open sightlines or the check
+        ///      behind): send it back for a look.
+        ///    - Still restless: a lone area bot shifting more often than once every 10 s (in these raids it shifted every 3.9 s).
+        ///    - The user: a bot holding a Go To that keeps looking at the user while nothing is happening, or one set up in the user's
+        ///      line of fire in front of the point aimed at. (Bots looking the right way but still missing enemies who walk in from
+        ///      the front is a separate problem, vision or cover.)
+        ///    - Cost: an area plan whose one frame takes 3 ms or more (build 22's rule).
+        ///    Errors: any exception naming FrontYaws, FillFrontGaps, PlanArea, GetAreaPost or the overflow's facing filter.
+        ///    Gates that cannot see the game (what the harnesses do not reach): where the bots really look and stand in a raid (SAIN's
+        ///    own looks, the scan's choice of open sightlines), whether the front sectors put cover between the bot and the enemy,
+        ///    and the walks to the posts; TEST-BUILD-23.1.md lists what to watch for.
+        ///    Measured: nothing yet (no raid has run v23.1).
         /// </summary>
         public const int ForkVersion = 23;
 
@@ -1739,7 +1841,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// ForkVersion raises it; a new ForkVersion sets it back to 0, which the stamp leaves out. Changelog entries are at
         /// <see cref="ForkVersion"/>.
         /// </summary>
-        public const int ForkMinor = 0;
+        public const int ForkMinor = 1;
 
         /// <summary>Short label used in logs and the overlay: "C2/SAIN fork v21.1" (Core/VersionStamp.cs).</summary>
         public static readonly string Label = VersionStamp.Label(ForkVersion, ForkMinor);

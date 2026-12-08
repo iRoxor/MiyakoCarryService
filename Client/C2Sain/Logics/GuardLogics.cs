@@ -18,9 +18,11 @@
 //                      if this guard's sector covers it (TeamModes.ShouldFaceThreat;
 //                      fork v8), otherwise the look scan (GuardLook,
 //                      Core/LookScan.cs): 2-4 s looks within 70 degrees of the watch
-//                      direction, each toward the most open of five tries, and
-//                      every fourth look a check behind. This is what replaces
-//                      upstream MCS's frozen heading for standing bots.
+//                      direction (since fork v24 within the post's whole sector when
+//                      that is wider, up to the whole circle), each toward the most
+//                      open of five tries, and every fourth look a check behind. This
+//                      is what replaces upstream MCS's frozen heading for standing
+//                      bots.
 // Fork v7: before it, a stalled walk looked where the bot last walked, and the scan was one random
 // offset within 70 degrees that never checked behind. In the user's build-6 raid (2026-11-05) a
 // carry bot stood stalled 1.3 m short of its spot, staring at 198 deg for 12 s while a Reshala guard
@@ -232,7 +234,8 @@ namespace MiyakoCarryService.Client.C2Sain.Logics
 
         /// <summary>
         /// Turns the bot's head to its current look, picking a new look when the old one has run out.
-        /// Looks are offsets from fork.GuardOutward (the bot's facing when it has none).
+        /// Looks are offsets from fork.GuardOutward (the bot's facing when it has none); since fork v24
+        /// an ordinary one may be as wide as fork.GuardScanHalfWidth, the post's sector (LookScan.OrdinaryArc).
         /// </summary>
         internal static void Scan(BotOwner bot, BotForkState fork)
         {
@@ -245,7 +248,7 @@ namespace MiyakoCarryService.Client.C2Sain.Logics
             }
             _outward = outward.normalized;
             _eye = bot.Position + Vector3.up * EYE_HEIGHT;
-            fork.Look.Tick(Time.time, _clearDistance, _scan);
+            fork.Look.Tick(Time.time, _clearDistance, _scan, fork.GuardScanHalfWidth);
             bot.Steering.LookToDirection(Quaternion.Euler(0f, fork.Look.Offset, 0f) * _outward, 120f);
         }
 

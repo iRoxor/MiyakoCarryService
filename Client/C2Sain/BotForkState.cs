@@ -161,6 +161,12 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>Direction (away from the player, or toward a reported threat) the bot scans while guarding.</summary>
         public Vector3 GuardOutward;
 
+        /// <summary>
+        /// Fork v24: degrees either side of GuardOutward the look scan sweeps (GuardPost.ScanHalfWidth; 0 for its default arc, which
+        /// a follow spot has). Written by McsGuardLayer together with GuardOutward, read by GuardLook.Scan (both guard logics).
+        /// </summary>
+        public float GuardScanHalfWidth;
+
         /// <summary>True when the guard spot has cover or a bush toward GuardOutward (the overlay and log say "from cover").</summary>
         public bool GuardSpotCovered;
 

@@ -2,7 +2,8 @@
 // how wide a sector a post may move within to find cover (ChooseWindow), which bot takes which post,
 // and how navmesh routes leaving the player's surroundings group into approaches (doorways,
 // hallways, stairwells). Since fork v23.1 also the sectors of a front-facing area, which cover only
-// the half in front of the area's facing (FrontYaws, FillFrontGaps).
+// the half in front of the area's facing (FrontYaws, FillFrontGaps), and since fork v24 how wide a
+// ring post's sector is for its look scan (ScanHalfWidth).
 //
 // Used by GuardPlanner (C2Sain/GuardPlanner.cs), which TeamModes calls when a squad's guard plan is
 // (re)made. Unity-free so the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) can
@@ -125,6 +126,20 @@ namespace MiyakoCarryService.Client.C2Sain.Core
                 yaws[i] = Normalize(facingYaw - FRONT_ARC + step * (i + 0.5f));
             }
             return yaws;
+        }
+
+        /// <summary>
+        /// Fork v24 (PLAN-BUILD-24.md A): the scan half-width, in degrees, of a ring post of a Defend plan: the width of its sector,
+        /// which its look scan then sweeps (LookScan.OrdinaryArc). A ring of N all the way round (<see cref="EvenYaws"/>: Defend Me
+        /// and a team Hold Position) has 180/N (180 for one bot, 90 for two, 60 for three, 45 for four); a front-facing area's ring
+        /// (<see cref="FrontYaws"/>) has 90/N. 0, the look scan's default arc, for a post that watches a threat instead of its sector.
+        /// </summary>
+        /// <param name="ringBots">Bots on the ring.</param>
+        /// <param name="frontOnly">True for a front-facing area's ring.</param>
+        /// <param name="watchesThreat">True when the plan faces a threat, so the post watches it.</param>
+        public static float ScanHalfWidth(int ringBots, bool frontOnly, bool watchesThreat)
+        {
+            return watchesThreat ? 0f : (frontOnly ? FRONT_ARC : 180f) / Math.Max(1, ringBots);
         }
 
         /// <summary>Yaw a lone guard watches: the player's back.</summary>

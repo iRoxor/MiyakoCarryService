@@ -6,23 +6,35 @@
 // random numbers and sight lines. Reads and writes no files.
 //
 // Each look holds MinHoldSeconds-MaxHoldSeconds, at an offset within ArcDegrees either side of the
-// bot's watch direction. Every (LooksBetweenChecksBehind + 1)th look checks behind instead: within
-// BehindArcDegrees of the opposite direction, held BehindHoldSeconds. Each look tries Candidates
-// random offsets and keeps the one with the longest clear sight line (capped at ViewCapMetres), so a
-// bot posted beside a wall looks down the hallway, doorway or stairs rather than at the wall.
+// bot's watch direction, or, since fork v24, within its post's scan half-width when that is wider
+// (OrdinaryArc: the whole sector of a Defend Me or held-area ring post, up to the whole circle). Every
+// (LooksBetweenChecksBehind + 1)th look checks behind instead: within BehindArcDegrees of the opposite
+// direction, held BehindHoldSeconds. Each look tries Candidates random offsets and keeps the one with
+// the longest clear sight line (capped at ViewCapMetres), so a bot posted beside a wall looks down the
+// hallway, doorway or stairs rather than at the wall.
 // Fork v2-v6 picked one random offset within +/-70 degrees and never looked behind. In the user's
 // build-6 raid (2026-11-05) a Reshala guard walked behind a carry bot unseen; the user had been
 // reporting bots whose view stayed "glued to a wall".
 
 using System;
+using System.Globalization;
 
 namespace MiyakoCarryService.Client.C2Sain.Core
 {
     /// <summary>Tunables for <see cref="LookScan"/>; the plugin uses the defaults.</summary>
     public sealed class LookScanSettings
     {
-        /// <summary>Degrees either side of the watch direction an ordinary look may take.</summary>
-        public float ArcDegrees = 70f;
+        /// <summary>
+        /// The default arc, in degrees either side of the watch direction: the narrowest an ordinary look takes. A post whose scan
+        /// half-width is wider says so in its log line (<see cref="LookScan.ScanClause"/>).
+        /// </summary>
+        public const float DEFAULT_ARC_DEGREES = 70f;
+
+        /// <summary>
+        /// Degrees either side of the watch direction an ordinary look may take; since fork v24 the least it takes, when a post's
+        /// scan half-width is wider (<see cref="LookScan.OrdinaryArc"/>).
+        /// </summary>
+        public float ArcDegrees = DEFAULT_ARC_DEGREES;
 
         /// <summary>Shortest and longest time an ordinary look holds, in seconds.</summary>
         public float MinHoldSeconds = 2f;
@@ -75,7 +87,11 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <param name="now">Game time in seconds.</param>
         /// <param name="clearDistance">Metres of clear view at a given offset from the watch direction.</param>
         /// <param name="settings">Tunables; read on every call.</param>
-        public bool Tick(float now, Func<float, float> clearDistance, LookScanSettings settings)
+        /// <param name="halfWidth">
+        /// Fork v24: the scan half-width of the post the bot watches from (degrees; 0 for none), which widens ordinary looks past
+        /// ArcDegrees (<see cref="OrdinaryArc"/>); the check behind ignores it. Read when a new look is picked.
+        /// </param>
+        public bool Tick(float now, Func<float, float> clearDistance, LookScanSettings settings, float halfWidth = 0f)
         {
             if (_started && now < _nextLook)
             {
@@ -85,7 +101,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
             _looks++;
             Behind = settings.LooksBetweenChecksBehind > 0 && _looks % (settings.LooksBetweenChecksBehind + 1) == 0;
             var centre = Behind ? 180f : 0f;
-            var arc = Behind ? settings.BehindArcDegrees : settings.ArcDegrees;
+            var arc = Behind ? settings.BehindArcDegrees : OrdinaryArc(settings, halfWidth);
             var best = centre;
             var bestScore = float.MinValue;
             for (var i = 0; i < Math.Max(1, settings.Candidates); i++)
@@ -108,6 +124,35 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         public void Restart()
         {
             _started = false;
+        }
+
+        /// <summary>
+        /// Fork v24 (PLAN-BUILD-24.md B): the arc, in degrees either side of the watch direction, an ordinary look may take from a
+        /// post with this scan half-width: the larger of ArcDegrees and the half-width, at most 180 (the whole circle).
+        ///
+        /// Why: up to fork v23.1 every post scanned ArcDegrees (70), less than the sector of a ring of one or two bots, so under
+        /// Defend Me a lone bot, watching the player's back, looked toward the player's front only on its checks behind, and two
+        /// bots at the player's sides never aimed a look within 20 degrees of the player's front or back. The user's rule of
+        /// 2026-12-07: under Defend Me the bots must assume the player covers no angle (ForkInfo, v24).
+        /// </summary>
+        /// <param name="settings">Tunables.</param>
+        /// <param name="halfWidth">The post's scan half-width (GuardFormation.ScanHalfWidth), or 0 for none.</param>
+        public static float OrdinaryArc(LookScanSettings settings, float halfWidth)
+        {
+            return Math.Min(180f, Math.Max(settings.ArcDegrees, halfWidth));
+        }
+
+        /// <summary>
+        /// Fork v24 (PLAN-BUILD-24.md D): the end of a post's log line when its scan half-width is wider than the default arc:
+        /// ", scanning 180 deg either side" (at most 180, whole degrees), else "". The log tools read these words (append, never
+        /// reword).
+        /// </summary>
+        /// <param name="halfWidth">The post's scan half-width, or 0 for none.</param>
+        public static string ScanClause(float halfWidth)
+        {
+            return halfWidth > LookScanSettings.DEFAULT_ARC_DEGREES
+                ? ", scanning " + Math.Min(180f, halfWidth).ToString("0", CultureInfo.InvariantCulture) + " deg either side"
+                : "";
         }
 
         /// <summary>An angle wrapped into (-180, 180].</summary>

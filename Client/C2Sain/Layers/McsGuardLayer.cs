@@ -31,10 +31,11 @@
 // door zones, and a bot that DoorwayClear finds standing in a doorway walks back to
 // its post (once per post) or gives it up for a follow spot until its plan offers
 // another (Core/DoorClear.cs).
-// Writes the bot's fork state (guard spot, watch direction, cover flag, post
-// kind, pose and doorway part, hurry and look-outward flags, the area walk's failed
-// checks) and, through TeamModes, drops a bot from an area it cannot reach. Reads
-// and writes no files.
+// Writes the bot's fork state (guard spot, watch direction and, since fork v24, the
+// scan half-width the post's look scan sweeps, cover flag, post kind, pose and
+// doorway part, hurry and look-outward flags, the area walk's failed checks) and,
+// through TeamModes, drops a bot from an area it cannot reach. Reads and writes no
+// files.
 
 using System;
 using System.Collections.Generic;
@@ -168,6 +169,7 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
                     fork.GuardSpot = post.Spot;
                     fork.GuardSpotForPlayer = centre;
                     fork.GuardOutward = post.Watch;
+                    fork.GuardScanHalfWidth = post.ScanHalfWidth;
                     fork.GuardSpotCovered = post.Covered;
                     fork.GuardPostKind = post.Kind;
                     fork.GuardPose = post.Pose;
@@ -316,11 +318,13 @@ namespace MiyakoCarryService.Client.C2Sain.Layers
         /// <summary>
         /// Fallback when the bot's plan has no post for it: a follow spot near the player (fork v22: near its area's anchor),
         /// watching away from them; since fork v21 outside the door zones. Since fork v23.1 a bot of a front-facing area
-        /// (AreaRules.FacesFront) watches the area's facing instead, with or without a follow spot. Writes the result to the fork state.
+        /// (AreaRules.FacesFront) watches the area's facing instead, with or without a follow spot. Since fork v24 it scans the
+        /// default arc there (no scan half-width). Writes the result to the fork state.
         /// </summary>
         private void PickFollowSpot(BotForkState fork, Vector3 leadPos)
         {
             fork.GuardPostKind = "follow";
+            fork.GuardScanHalfWidth = 0f;
             fork.GuardSpotCovered = false;
             fork.GuardSpotForPlayer = leadPos;
             fork.GuardPose = DoorStack.WATCH_POSE;

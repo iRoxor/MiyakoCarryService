@@ -1833,15 +1833,83 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    own looks, the scan's choice of open sightlines), whether the front sectors put cover between the bot and the enemy,
         ///    and the walks to the posts; TEST-BUILD-23.1.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v23.1).
+        /// 24 (2026-12-08) Test build 24, "Defend Me 2.0": under Defend Me the bots assume the player covers no angle, so a bot on
+        ///    the ring scans the whole sector it was posted for, the player's front included. Built on build 23.1 (commit c466b3fa)
+        ///    from miyako-carry-service/PLAN-BUILD-24.md (the bot behavior session's plan of 2026-12-07).
+        ///    The user's rule (2026-12-07): "For "Defend Me", the bots must assume that I am not covering an angle. Usually, this
+        ///    command is used for when I cannot defend myself in a meaningful capacity (typically from being locked in an animation,
+        ///    like packing mags or performing surgery on a limb), but sometimes I will also use it when I want to get the bots to
+        ///    strategically place themselves in an area."
+        ///    The code at c466b3fa:
+        ///    - The ring is built around the player's view F when the plan is made (GuardFormation.EvenYaws): one bot F+180, two
+        ///      F+-90, three F+60, F+180 and F+300, four F+-45 and F+-135. The half-spacing offset keeps every post out of the
+        ///      player's line of fire. Each post watches its sector direction (or the plan's threat), and its sector is 180/N wide
+        ///      either side.
+        ///    - The look scan (Core/LookScan.cs) was the same for every post: 2-4 s looks within +-70 degrees of the watch, the most
+        ///      open of 5 tries, every 4th look a 1.5 s check behind within +-30 degrees of the opposite direction. So a lone bot,
+        ///      watching the player's back, looked toward the player's front only on its checks behind, and two bots at the player's
+        ///      sides never aimed a look within 20 degrees of the player's front or back. Rings of three or four were already covered
+        ///      (their sectors of 60 and 45 degrees fit inside 70).
+        ///    - Nothing else left an angle to the player: ThreatSectors.ShouldFace turns the closest bot to a threat no watch
+        ///      covers, and DefendHelp.OwnerIndex gives every enemy an owner.
+        ///    - A team Hold Position uses the same ring around its anchor; since v23.1 a Go To and a member Hold Position use
+        ///      front-half sectors (90/N wide either side).
+        ///    Changed (rules in Core/GuardFormation.cs and Core/LookScan.cs, which the logic harness drives; the game side in
+        ///    GuardPlanner.cs, BotForkState.cs, Layers/McsGuardLayer.cs and Logics/GuardLogics.cs):
+        ///    A. A ring post records its sector's half-width (GuardPost.ScanHalfWidth, GuardFormation.ScanHalfWidth): 180/N for
+        ///       Defend Me and a team Hold Position, 90/N for a front-facing area; a bot added to fill a ring gap takes the width of
+        ///       the whole ring's count, and a shift keeps its post's. 0 (the default arc) for a post watching a threat, an outer
+        ///       post, a support spot, a guard post and a follow spot.
+        ///    B. An ordinary look's arc is the larger of 70 degrees and the post's half-width, at most 180 (LookScan.OrdinaryArc);
+        ///       the check behind is unchanged. McsGuardLayer carries the half-width with the watch direction (BotForkState.
+        ///       GuardScanHalfWidth, 0 again at a follow spot) and GuardLook.Scan passes it to LookScan.Tick. So a lone bot on the ring
+        ///       looks all the way round the player, two bots each sweep their whole half, three and four scan as before, and a lone
+        ///       Go To bot sweeps its whole front half (+-90) instead of +-70.
+        ///    C. Unchanged: the ring's sectors and spots, the line-of-fire keep-out, help calls, threat turning, the outer posts, the
+        ///       shuffle, guarding and following.
+        ///    D. A post line whose half-width is over 70 ends ", scanning N deg either side" (LookScan.ScanClause), after any doorway
+        ///       and watch words. mcs_fork_log_summary.py and mcs_cohesion_stats.py gain a Build 24 section (Defend Me and team Hold
+        ///       posts carrying the clause by ring size), and mcs_area_facing.py a Defend Me part (the quarters of the player's facing
+        ///       at each plan, by ring size and indoors or outdoors, and the longest stretch in which neither of a ring of two faced
+        ///       within 30 degrees of it).
+        ///    E. The stamp reads v24: "[C2/SAIN fork v24 mm:ss.s]". SETTINGS_VERSION stays 21: no setting was added and no default
+        ///       moved.
+        ///    Beyond the plan (the bot behavior session should look at them):
+        ///    - The ring's planned posts keep the half-width of their own count when a bot fills a gap, as the plan's A words it: a
+        ///      ring of three beside the player after a way in gave no post can hold two bots at 90 degrees and one at 60.
+        ///    - Indoors, Defend Me often finds fewer ring spots than bots (the 2026-12-07 v23 raids: of 15 indoor plans with two
+        ///      beside the player, 8 had one ring post and 1 had none). The bot without a post takes a follow spot and scans +-70,
+        ///      and the posted one sweeps only its own half (+-90), so the rule is not fully met there. Left as the plan scopes it
+        ///      (follow spots carry 0).
+        ///    Diagnostics: the clause above on post lines. No log line is removed or repurposed; guard, follow, support and outer
+        ///    post lines read as before.
+        ///    Pooling:
+        ///    - Does NOT pool with v23.1 or earlier: where Defend Me's and team Hold Position's bots look while one or two bots are
+        ///      on the ring, and where a lone Go To bot looks (its scan widens from +-70 to +-90).
+        ///    - POOLS with v23.1 UNRESTRICTED: everything else, rings of three or more bots included (their scans do not change), and
+        ///      every position measure (no spot moves).
+        ///    Falsifiers (written before any v24 raid; measured with mcs_area_facing.py outdoors, over at least 5 minutes of such
+        ///    watch time; indoors a wall in front of the player rightly draws no looks):
+        ///    - One bot on the ring, nothing happening: it faces the player's front quarter less than 20% of its watch time
+        ///      (expected: about a third).
+        ///    - Two bots on the ring: neither faces within 30 degrees of the player's front for 60 s at a stretch.
+        ///    - The lone Go To bot still meets 23.1's falsifiers (back quarter 20% or less, front quarter 30% or more).
+        ///    - The user: under Defend Me, an enemy reaching the user while busy, from a side no bot looked at.
+        ///    Errors: any exception naming LookScan, OrdinaryArc, ScanClause or ScanHalfWidth.
+        ///    Gates that cannot see the game (what the harnesses do not reach): where the bots really look in a raid (SAIN's own
+        ///    looks, and the scan's pick of the most open of its 5 tries, which can keep a bot off a walled side), how the turn looks
+        ///    when a bot swings from one side to the other, and whether a bot that looks the right way also sees the enemy;
+        ///    TEST-BUILD-24.md lists what to watch for.
+        ///    Measured: nothing yet (no raid has run v24).
         /// </summary>
-        public const int ForkVersion = 23;
+        public const int ForkVersion = 24;
 
         /// <summary>
         /// The minor part of the behaviour version, added for build 21.1 (the user's numbering, 2026-11-30): a build numbered under
         /// ForkVersion raises it; a new ForkVersion sets it back to 0, which the stamp leaves out. Changelog entries are at
         /// <see cref="ForkVersion"/>.
         /// </summary>
-        public const int ForkMinor = 1;
+        public const int ForkMinor = 0;
 
         /// <summary>Short label used in logs and the overlay: "C2/SAIN fork v21.1" (Core/VersionStamp.cs).</summary>
         public static readonly string Label = VersionStamp.Label(ForkVersion, ForkMinor);

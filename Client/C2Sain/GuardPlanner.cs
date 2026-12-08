@@ -33,7 +33,9 @@
 // The indoor plan's diagnostic line is GuardPlanJob.IndoorReport, logged by TeamModes.LogPlan.
 // Defend Me has its own plan (PlanDefend): one spot per bot DEFEND_MIN-DEFEND_MAX m from the player,
 // each in its own sector, and a bot shifting position takes another spot in the same sector
-// (ShiftDefend). TeamModes calls both. Since fork v21.1, indoors, with the squad's kept analysis of the
+// (ShiftDefend). TeamModes calls both. Since fork v24 each ring post of a Defend or area plan that faces
+// no threat records its sector's width (GuardPost.ScanHalfWidth, GuardFormation.ScanHalfWidth), which its
+// look scan then sweeps (Core/LookScan.cs). Since fork v21.1, indoors, with the squad's kept analysis of the
 // ways into the room (Core/ApproachMap.cs, taken from every plan job that traced routes) and more bots
 // than "Defend Me: bots kept beside you", PlanDefend gives the others a post just outside a way in
 // (Core/DefendOverflow.cs: 3-7 m past it, watching out, hidden from you and the ring posts through its
@@ -108,6 +110,14 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>Fork v21.1: the way in a Defend Me outer post covers from outside it, or null for every other post.</summary>
         public OuterWay Outer;
+
+        /// <summary>
+        /// Fork v24: degrees either side of <see cref="Watch"/> the look scan sweeps from here when that is wider than its default
+        /// (LookScan.OrdinaryArc). Set on the ring posts of a Defend or area plan that face no threat, to their sector's width
+        /// (GuardFormation.ScanHalfWidth), and kept by their shifts; 0 (the default arc) on every other post: those watching a
+        /// threat, outer posts, support spots and guard posts.
+        /// </summary>
+        public float ScanHalfWidth;
     }
 
     /// <summary>
@@ -612,10 +622,11 @@ namespace MiyakoCarryService.Client.C2Sain
             public void PlanRing(int bots)
             {
                 var window = DefendWindow(bots);
+                var scan = GuardFormation.ScanHalfWidth(bots, FrontOnly, Threat.HasValue);
                 _ringYaws = FrontOnly ? GuardFormation.FrontYaws(bots, LookYaw) : GuardFormation.EvenYaws(bots, LookYaw);
                 foreach (var yaw in _ringYaws)
                 {
-                    AddIfFound(Posts, BestSpot(_syncObjects, Player, yaw, window, DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend", lineYaw: LookYaw, doors: Doors));
+                    AddRingPost(Posts, BestSpot(_syncObjects, Player, yaw, window, DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend", lineYaw: LookYaw, doors: Doors), scan);
                 }
             }
 
@@ -633,11 +644,12 @@ namespace MiyakoCarryService.Client.C2Sain
             /// </summary>
             public void FillRing(int planned, int total)
             {
+                var scan = GuardFormation.ScanHalfWidth(total, FrontOnly, Threat.HasValue);
                 var gaps = FrontOnly ? GuardFormation.FillFrontGaps(_ringYaws, total, LookYaw) : GuardFormation.FillGaps(_ringYaws, total, LookYaw);
                 for (var i = planned; i < gaps.Count; i++)
                 {
-                    AddIfFound(Posts, BestSpot(_syncObjects, Player, gaps[i], DefendWindow(total), DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend",
-                        p => !SeesOutsiders(p, Posts), lineYaw: LookYaw, doors: Doors));
+                    AddRingPost(Posts, BestSpot(_syncObjects, Player, gaps[i], DefendWindow(total), DEFEND_MIN, DEFEND_MAX, Threat, Indoors, Posts, "defend",
+                        p => !SeesOutsiders(p, Posts), lineYaw: LookYaw, doors: Doors), scan);
                 }
             }
         }
@@ -647,7 +659,8 @@ namespace MiyakoCarryService.Client.C2Sain
         /// spot, at least SHIFT_MIN_MOVE m from it, at most SHIFT_MAX_PATH m of walking from the bot,
         /// and clear of the other bots' spots. Since fork v21.1 an outer bot shifts to another spot outside
         /// its own way in instead (ShiftOutside), and a ring bot takes no spot that sees an outer bot
-        /// through that bot's way in. Null when there is no such spot; the bot then stays where it is. Runs
+        /// through that bot's way in. Since fork v24 the new spot keeps the old one's scan half-width.
+        /// Null when there is no such spot; the bot then stays where it is. Runs
         /// a navmesh path query per candidate that passes the cheaper tests, all in one frame (not sliced as
         /// of fork v12).
         /// </summary>
@@ -665,12 +678,17 @@ namespace MiyakoCarryService.Client.C2Sain
                 return ShiftOutside(player, current, botPos, others, doors);
             }
             CollectObjects(player, DEFEND_MAX + 2f, _syncObjects);
-            return BestSpot(_syncObjects, player, current.SectorYaw, DefendWindow(botCount), DEFEND_MIN, DEFEND_MAX, threat, indoors, others, "defend",
+            var shifted = BestSpot(_syncObjects, player, current.SectorYaw, DefendWindow(botCount), DEFEND_MIN, DEFEND_MAX, threat, indoors, others, "defend",
                 p => (p - current.Spot).sqrMagnitude >= SHIFT_MIN_MOVE * SHIFT_MIN_MOVE
                     && !SeesOutsiders(p, others)
                     && C2Nav.TryCompletePath(botPos, p, out var corners)
                     && C2Nav.PathLength(botPos, corners) <= SHIFT_MAX_PATH,
                 GuardFormation.YawOf(look.x, look.z), doors);
+            if (shifted != null)
+            {
+                shifted.ScanHalfWidth = current.ScanHalfWidth;
+            }
+            return shifted;
         }
 
         /// <summary>
@@ -1828,8 +1846,9 @@ namespace MiyakoCarryService.Client.C2Sain
         /// right of your view, with cover (bush); walk 11 m". Flags a post the bot has no complete navmesh
         /// path to, since the bot then stops short of it. Since fork v21 a doorway post's line ends with the doorway it watches and
         /// its tag (DoorStack.PostText); since fork v21.1 a Defend Me outer post's walk is followed by "(outside, doorway, 5 routes)"
-        /// (DefendOverflow.PostText), before any doorway words; since fork v23.1 a held area's post line ends with where it watches
-        /// against the area's facing (AreaRules.WatchClause). Runs one path query.
+        /// (DefendOverflow.PostText), before any doorway words; since fork v23.1 a held area's post line says where it watches
+        /// against the area's facing (AreaRules.WatchClause), and since fork v24 a line whose scan half-width is wider than the look
+        /// scan's default ends with it (LookScan.ScanClause). Runs one path query.
         /// </summary>
         /// <param name="player">The player's position when the plan was made.</param>
         /// <param name="look">The player's view direction then; for a held area's post, the area's facing.</param>
@@ -1868,7 +1887,18 @@ namespace MiyakoCarryService.Client.C2Sain
                 + DoorStack.PostText(post.Tag, post.Doorway, post.WatchesDoorway, fromDoor.magnitude, offAxis)
                 + (post.Kind == AREA_KIND
                     ? AreaRules.WatchClause(GuardFormation.YawOf(post.Watch.x, post.Watch.z), GuardFormation.YawOf(look.x, look.z))
-                    : "");
+                    : "")
+                + LookScan.ScanClause(post.ScanHalfWidth);
+        }
+
+        /// <summary>Fork v24: adds a Defend or area ring post, when one was found, with its sector's scan half-width.</summary>
+        private static void AddRingPost(List<GuardPost> posts, GuardPost post, float scanHalfWidth)
+        {
+            if (post != null)
+            {
+                post.ScanHalfWidth = scanHalfWidth;
+                posts.Add(post);
+            }
         }
 
         /// <summary>Adds a post when one was found.</summary>

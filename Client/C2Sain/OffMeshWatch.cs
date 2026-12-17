@@ -6,7 +6,7 @@
 // changes nothing about how bots behave (the fallback itself is in McsBaseLayer.UpdateLeadNearMoveTarget
 // and CommandMgr.ForceTeleportCommandAction).
 //
-// Logs, whether or not "Debug: diagnostic log" is on, one BepInEx line when the player has been off the
+// Logs, whether or not "Diagnostics: diagnostic log" is on, one BepInEx line when the player has been off the
 // navmesh for 3 s (how far the nearest walkable ground is) and one when they are back. These lines are
 // the only record of why bots stopped following, and an episode is rare, so they are not gated.
 //
@@ -98,7 +98,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// The plan log's note when a guard or Defend plan came up short: "; you are off the navmesh
         /// (nearest walkable ground 12 m)" while the player is off it, otherwise "". One or more navmesh
-        /// queries; called only with "Debug: diagnostic log" on.
+        /// queries; called only with "Diagnostics: diagnostic log" on.
         /// </summary>
         /// <param name="position">The player's position.</param>
         internal static string PlanNote(Vector3 position)

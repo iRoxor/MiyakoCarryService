@@ -39,7 +39,7 @@ namespace MiyakoCarryService.Client.C2Sain
         private static readonly List<(string, string)> _ensure = new();
         private static readonly List<(string, string)> _restore = new();
 
-        /// <summary>True while "Movement: carry bots pass through each other" is on (the default).</summary>
+        /// <summary>True while "Movement: bots pass through each other" is on (the default).</summary>
         private static bool On => ForkConfig.BotPassThrough?.Value != false;
 
         /// <summary>One pass over every carry bot, grouped by the player it follows. Never throws.</summary>

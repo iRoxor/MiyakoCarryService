@@ -10,7 +10,7 @@
 // Each bot's fork state (BotForkState.Area) names the area it holds. Unity-free so the logic harness
 // (.for-claude-to-reference/harnesses/mcs_fork_logic) can drive it. Reads and writes no files.
 //
-// Lines these words make, written with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
+// Lines these words make, written with "Diagnostics: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
 // mcs_fork_log_summary.py and mcs_cohesion_tools_check.py; append, never reword):
 //   area: <bot>, <bot> hold an area at (x, y, z), <d> m from you (go to|hold position); area <id>
 //   area: <bot> left the area (<reason>); area <id>

@@ -13,7 +13,7 @@
 // fork v11 any running Engage order did). Since fork v22 a bot holding a Go To or Hold Position area (BotForkState.Area)
 // counts as on a command of its own, is left to the Guard layer in every squad mode but Combat ("holding an area"; its
 // healing happens there too), and its distances here are measured from the area's anchor.
-// With "Debug: diagnostic log" on it writes the "recall:" lines. Reads and writes no files.
+// With "Diagnostics: diagnostic log" on it writes the "recall:" lines. Reads and writes no files.
 //
 // Layer stack on a carry bot after injection:
 //   200 C2 (McsBrainLayer)      -- this gate's verdict

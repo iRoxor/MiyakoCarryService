@@ -37,7 +37,7 @@
 // no threat records its sector's width (GuardPost.ScanHalfWidth, GuardFormation.ScanHalfWidth), which its
 // look scan then sweeps (Core/LookScan.cs). Since fork v21.1, indoors, with the squad's kept analysis of the
 // ways into the room (Core/ApproachMap.cs, taken from every plan job that traced routes) and more bots
-// than "Defend Me: bots kept beside you", PlanDefend gives the others a post just outside a way in
+// than "Defend Me: bots kept beside you indoors", PlanDefend gives the others a post just outside a way in
 // (Core/DefendOverflow.cs: 3-7 m past it, watching out, hidden from you and the ring posts through its
 // opening), one bot a way, busiest first; an outer bot's shift stays outside the same way, and a ring
 // bot's shift never takes a spot that sees an outer bot through its opening.
@@ -497,7 +497,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <param name="indoors">True inside the game's indoor zones; spots then need a straight navmesh line to the player.</param>
         /// <param name="doors">Fork v21: the door zones around the player; null keeps build 20's rules.</param>
         /// <param name="ways">Fork v21.1: the squad's kept ways in that fit here, or null to put every bot on the ring.</param>
-        /// <param name="keptBeside">Fork v21.1: "Defend Me: bots kept beside you"; at DefendOverflowSettings.KeepAll or above every bot stays on the ring.</param>
+        /// <param name="keptBeside">Fork v21.1: "Defend Me: bots kept beside you indoors"; at DefendOverflowSettings.KeepAll or above every bot stays on the ring.</param>
         /// <param name="split">Fork v21.1: filled with how the plan split the squad, for the plan header; may be null.</param>
         /// <param name="facesFront">
         /// Fork v23.1 (PlanArea's, never Defend Me's): the ring covers only the front half of <paramref name="look"/>

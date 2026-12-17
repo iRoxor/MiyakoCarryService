@@ -15,7 +15,7 @@
 // target choice, and a mark on the player releases Reactive) only when its goal enemy is that squad's player or one of its carry
 // bots: for a bot, ShotNearBot; for the player, ShotNearPlayer.
 //
-// Writes, only while "Debug: diagnostic log" is on, at most one line per shooter every 10 s (read by
+// Writes, only while "Diagnostics: diagnostic log" is on, at most one line per shooter every 10 s (read by
 // .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py; append words, never reword):
 //   near miss: <enemy> -> <bot|you>, <d> m from its path (aiming at <you|name|nobody>)
 // naming the person the path passed closest to. Holds the one NearMissLog and the one NearMissCalls; BrainMgr.OnRaidEnded calls

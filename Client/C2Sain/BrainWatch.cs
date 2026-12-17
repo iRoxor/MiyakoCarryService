@@ -2,7 +2,7 @@
 //
 // PlayerDataMgr.RecordBrainTimeline calls Sample for every carry bot four times a second with the
 // bot's active brain layer and that layer's reason, read through BigBrain the way MCS's debug dump
-// reads them. With "Debug: diagnostic log" on, it writes:
+// reads them. With "Diagnostics: diagnostic log" on, it writes:
 //   - a line whenever a bot's layer or reason changes:
 //       "brain: <bot>: <old layer> (<old reason>) -> <layer> (<reason>); squad Guard, C2 stepped
 //        aside (guarding); 2 m from you, facing 198; SAIN Search/None/None"

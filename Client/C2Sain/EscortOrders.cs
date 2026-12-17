@@ -9,7 +9,7 @@
 // tunables and the fault limiter. Writes the bot's TargetPos at the order and at the retry, says "Can't get there." when it refuses.
 // Main thread only.
 //
-// With "Debug: diagnostic log" on it writes to the BepInEx log the "escort:" lines (words in Core/EscortTarget.cs). Reads and writes no
+// With "Diagnostics: diagnostic log" on it writes to the BepInEx log the "escort:" lines (words in Core/EscortTarget.cs). Reads and writes no
 // files.
 
 using System;

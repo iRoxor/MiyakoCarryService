@@ -25,7 +25,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// forgets them.
         /// </summary>
         /// <param name="squads">Each squad's carry bot ids.</param>
-        /// <param name="enabled">The "Movement: carry bots pass through each other" setting.</param>
+        /// <param name="enabled">The "Movement: bots pass through each other" setting.</param>
         /// <param name="ensure">Cleared, then filled.</param>
         /// <param name="restore">Cleared, then filled.</param>
         public void Update(IReadOnlyList<IReadOnlyList<string>> squads, bool enabled, List<(string, string)> ensure,

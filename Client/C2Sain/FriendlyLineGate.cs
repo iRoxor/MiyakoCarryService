@@ -7,7 +7,7 @@
 // past it, the shot is refused and any burst in progress stopped (BotOwner.ShootData.EndShoot). A fault lets SAIN's shot happen (a
 // bot that can never fire would be worse) and is logged once.
 //
-// Writes, only while "Debug: diagnostic log" is on, at most one line per bot every 2 s (read by
+// Writes, only while "Diagnostics: diagnostic log" is on, at most one line per bot every 2 s (read by
 // .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py; append words, never reword):
 //   friendly fire: <bot> held fire, <name|you> in the line <d> m out (<layer>, <decision>)
 // Holds the one FriendlyFireLog; BrainMgr.OnRaidEnded calls Clear(). MCS's own fight logic for bots without SAIN keeps the game's

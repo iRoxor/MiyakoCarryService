@@ -12,7 +12,7 @@
 // Pure: the casts and navmesh samples come through IGoToProbe, which the game side answers with Unity's physics and navmesh and
 // the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) with scripted floors. Reads and writes no files.
 //
-// Lines these words make, written with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
+// Lines these words make, written with "Diagnostics: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
 // mcs_fork_log_summary.py and mcs_cohesion_tools_check.py; append, never reword):
 //   go to: aimed at <floor|wall|ceiling> [<collider>] (x, y, z), resolved to (x, y, z) on the floor below it (<d> m down)[; stepped
 //     back <s> m]

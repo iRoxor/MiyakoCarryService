@@ -9,7 +9,7 @@
 // Position area gets the target only within its fight radius of the area's anchor (not the player), and once every bot holds an
 // area the choice ranks enemies by distance to the nearest anchor (Core/AreaHold.cs). Main thread only.
 //
-// Log lines with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py):
+// Log lines with "Diagnostics: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py):
 //   focus: squad target <enemy> (<reason>), <N> m from you; was <enemy|none>
 //   focus: squad target none (<reason>); was <enemy>
 //   focus: the old target <enemy> died        (fork v20, just before the "focus:" line of the change that replaced it)

@@ -7,7 +7,7 @@
 // resolution, so the bots of one order share one point (module statics, written here only). Writes the bots' MCS intents and targets
 // and, through TeamModes, their area; says voice lines. Main thread only.
 //
-// With "Debug: diagnostic log" on it writes to the BepInEx log the "go to:" lines (words in Core/GoToResolve.cs) and "area: hold
+// With "Diagnostics: diagnostic log" on it writes to the BepInEx log the "go to:" lines (words in Core/GoToResolve.cs) and "area: hold
 // position refused: <why>" (Core/AreaHold.cs). Reads and writes no files.
 
 using System;
@@ -108,7 +108,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>Time.time of the last logged fault of a command watch or an order.</summary>
         private static float _nextFaultLog;
 
-        /// <summary>The "Commands: Go To and Hold Position hold an area" setting; on before the settings are bound.</summary>
+        /// <summary>The "Orders: Go To and Hold Position hold an area" setting; on before the settings are bound.</summary>
         public static bool Enabled => ForkConfig.AreaHold?.Value != false;
 
         /// <summary>

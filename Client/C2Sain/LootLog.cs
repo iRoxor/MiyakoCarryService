@@ -3,7 +3,7 @@
 //
 // Called from McsBotPlayerData.SetLootingTarget and TrySetEmergencyLootingTarget (the bot chose a
 // target) and from GoToLootTargetLogic.StartLooting (how the pickup went). Writes BepInEx log lines
-// only while "Debug: diagnostic log" is on, and changes nothing about how bots loot. Reads and writes
+// only while "Diagnostics: diagnostic log" is on, and changes nothing about how bots loot. Reads and writes
 // no files.
 //
 // MCS's own search (PlayerDataMgr.RefreshMcsBotPlayersInterestingLoop, every 10 s) covers every item

@@ -28,7 +28,7 @@
 // "Markers: ..." ones (ForkConfig), read live; Sync puts the IR light's brightness, reach and colour on the existing
 // lights within a quarter of a second of a change. Clear (BrainMgr.OnRaidEnded) destroys everything and
 // unsubscribes. Any exception turns the markers off for the rest of the raid and is logged once; they cannot
-// change what a bot does. With "Debug: diagnostic log" on, each marker made and each change of ECOTI's thermal
+// change what a bot does. With "Diagnostics: diagnostic log" on, each marker made and each change of ECOTI's thermal
 // view is logged. Reads and writes no files.
 
 using System.Collections.Generic;
@@ -91,7 +91,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Once a frame (GameLoop.Update): follows the squad (makes markers for new carry bots, destroys those of
         /// bots that died or left), puts the IR strobe's light in step with its pattern and night vision, and
-        /// subscribes to Camera.onPreCull. Times itself under Timing: carry bot markers.
+        /// subscribes to Camera.onPreCull. Times itself under "Diagnostics: time ID markers".
         /// </summary>
         internal static void Update()
         {
@@ -176,7 +176,7 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// Whether ECOTI's thermal view is up on the player's goggles, read through <see cref="EcotiProbe"/> a few times
-        /// a second. With "Debug: diagnostic log" on it logs where the state is read from (once a raid) and each change.
+        /// a second. With "Diagnostics: diagnostic log" on it logs where the state is read from (once a raid) and each change.
         /// </summary>
         private static bool EcotiThermalOn()
         {

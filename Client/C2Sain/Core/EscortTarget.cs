@@ -27,7 +27,7 @@
 // navmesh (C2Sain/EscortOrders.cs) and the logic harness (.for-claude-to-reference/harnesses/mcs_fork_logic) with scripted ground.
 // Reads and writes no files. Every number here is a judgment, not a measurement: no raid had been captured when the plan was written.
 //
-// Lines these words make, written with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
+// Lines these words make, written with "Diagnostics: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
 // mcs_fork_log_summary.py and mcs_cohesion_tools_check.py; append, never reword):
 //   escort: <bot> to <name> at <raw>: walkable as given, <n> path queries, <ms> ms
 //   escort: <bot> to <name> at <raw>: <d> m away at <point> (floor below|nearby ground, same floor|nearby ground, other floor),

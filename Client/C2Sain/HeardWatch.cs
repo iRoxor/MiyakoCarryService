@@ -5,14 +5,14 @@
 // gunshots within "Hearing: gunshot range". For an enemy the bot does not see:
 //   - the place becomes a squad look target for a few seconds (TeamModes.RecordHeard); guards whose
 //     sector covers it turn toward it (GuardWatchLogic), and the bot that heard it always does;
-//   - while the squad follows the player (C2), a sound within "Hearing: footsteps while following"
+//   - while the squad follows the player (C2), a sound within "Hearing: alert range while following (m)"
 //     alerts the squad: Guard at the player with posts in cover facing the sound
 //     (TeamModes.AlertHeard), at most once every ALERT_INTERVAL s;
 //   - the bot says "I hear something." (NoisePhrase), at most once every VOICE_INTERVAL s per squad,
-//     never in Combat, when "Hearing: say I hear something" is on.
+//     never in Combat, when "Hearing: say \"I hear something\"" is on.
 // The fork's decision policy already keeps SAIN from chasing an enemy the bot has only heard
 // (DecisionPolicy rule 4), so a heard enemy makes a bot look and take cover, not leave.
-// With "Debug: diagnostic log" on, each heard enemy gets a "heard:" line (at most one per bot and
+// With "Diagnostics: diagnostic log" on, each heard enemy gets a "heard:" line (at most one per bot and
 // enemy every LOG_INTERVAL s).
 //
 // Owns the per-squad gates and the per-bot log times for the raid; only OnHeard reads or writes them,

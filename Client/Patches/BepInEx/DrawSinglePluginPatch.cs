@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Linq;
 using BepInEx.Configuration;
 using ConfigurationManager;
@@ -232,7 +233,7 @@ namespace MiyakoCarryService.Client.Patches.BepInEx
                             continue;
                         }
 
-                        if (setting.DispName == Locales.SAVEFORMATIONPRESETHOTKEY_KEY)
+                        if (KeyOf(setting) == Locales.SAVEFORMATIONPRESETHOTKEY_KEY)
                         {
                             var formationDatas = FormationDataMgr.GetDatas<FormationData>();
                             foreach (var formationData in formationDatas)
@@ -255,7 +256,7 @@ namespace MiyakoCarryService.Client.Patches.BepInEx
                         CustomDrawSingleSetting(setting, fieldDrawer, advancedSettingColor, leftColumnWidth);
                         GUILayout.Space(2);
 
-                        if (setting.DispName == Locales.SAVEFORMATIONPRESETHOTKEY_KEY)
+                        if (KeyOf(setting) == Locales.SAVEFORMATIONPRESETHOTKEY_KEY)
                         {
                             var formationDatas = FormationDataMgr.GetDatas<FormationData>();
                             foreach (var formationData in formationDatas)
@@ -303,9 +304,36 @@ namespace MiyakoCarryService.Client.Patches.BepInEx
             GUILayout.Label(categoryName, categoryHeaderStyle);
         }
 
+        /// <summary>The key of each setting row, found once per row (the row objects are rebuilt when the window's list is).</summary>
+        private static readonly ConditionalWeakTable<SettingEntryBase, string> _keys = new();
+
+        /// <summary>The Entry property of ConfigurationManager's internal ConfigSettingEntry, looked up once.</summary>
+        private static readonly PropertyInfo _entryProperty = AccessTools.Property(
+            AccessTools.TypeByName("ConfigurationManager.ConfigSettingEntry"), "Entry");
+
+        /// <summary>
+        /// The config key a row was bound under, such as "Mcs/EnableLooting Key". Since build 24.1 upstream's rows carry a
+        /// readable DispName, so the preset hotkey and hide-list tests compare this key, not the name. Called per row on
+        /// every OnGUI pass, hence the cache. A row with no config entry behind it gets its DispName.
+        /// </summary>
+        /// <param name="setting">A row of the stock window.</param>
+        private static string KeyOf(SettingEntryBase setting)
+        {
+            if (_keys.TryGetValue(setting, out var key))
+            {
+                return key;
+            }
+            var entryBase = _entryProperty != null && _entryProperty.DeclaringType.IsInstanceOfType(setting)
+                ? _entryProperty.GetValue(setting) as ConfigEntryBase
+                : null;
+            key = entryBase?.Definition.Key ?? setting.DispName;
+            _keys.Add(setting, key);
+            return key;
+        }
+
         private static void CustomDrawSingleSetting(SettingEntryBase setting, object fieldDrawer, Color advancedSettingColor, int leftColumnWidth)
         {
-            if (MiyakoCarryServicePlugin.HideList.Contains(setting.DispName))
+            if (MiyakoCarryServicePlugin.HideList.Contains(KeyOf(setting)))
             {
                 return;
             }

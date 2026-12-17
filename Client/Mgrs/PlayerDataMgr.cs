@@ -118,11 +118,11 @@ namespace MiyakoCarryService.Client.Mgrs
 
         /// <summary>
         /// Fork: every <paramref name="time"/> seconds, hands each carry bot's active brain layer and
-        /// reason to C2Sain/BrainWatch, which logs the changes (and deaths) when "Debug: diagnostic log"
+        /// reason to C2Sain/BrainWatch, which logs the changes (and deaths) when "Diagnostics: diagnostic log"
         /// is on. Each bot is read inside its own try, so one bot's fault cannot end the loop.
         /// </summary>
         /// <summary>
-        /// Fork v8: every <paramref name="time"/> seconds, while "Hearing: AI footsteps" is on, lets
+        /// Fork v8: every <paramref name="time"/> seconds, while "Hearing: hear AI footsteps" is on, lets
         /// C2Sain/FootstepFeed hand AI enemies' footsteps to the carry bots (it catches its own errors).
         /// </summary>
         private IEnumerator FeedFootsteps(float time)

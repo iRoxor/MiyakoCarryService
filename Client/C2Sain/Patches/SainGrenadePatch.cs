@@ -7,7 +7,7 @@
 // SAIN 4.5.1 with cecil_il.ps1 (-FindCall GrenadeThrowDecider:: and BotGrenadeController::): no other
 // SAIN path calls DoThrow. For carry bots whose stance forbids grenades (Passive, Reactive and Defensive,
 // Core/Stance.cs) it answers false with the reason "fork: no grenades in this stance"; other bots and
-// stances pass through untouched. With "Debug: diagnostic log" on it logs the first blocked throw per
+// stances pass through untouched. With "Diagnostics: diagnostic log" on it logs the first blocked throw per
 // bot per stance. Any exception is logged once and swallowed, so a fork bug degrades to SAIN's own
 // grenade behaviour. Reads and writes no files.
 

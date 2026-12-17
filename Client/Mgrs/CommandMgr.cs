@@ -984,7 +984,7 @@ namespace MiyakoCarryService.Client.Mgrs
             var mcsBotPlayer = ctx.McsBotPlayer;
             var botOwner = mcsBotPlayer.AIData.BotOwner;
             // Fork v22: the order goes to the floor under the point aimed at, never another storey (C2Sain/AreaOrders.cs; refused with
-            // "Can't get there."). With "Commands: Go To and Hold Position hold an area" on, the bot holds an area there, planned and
+            // "Can't get there."). With "Orders: Go To and Hold Position hold an area" on, the bot holds an area there, planned and
             // steered like Defend Me; off, it walks to its own spot near that point, on its floor.
             if (!C2Sain.AreaOrders.TryResolveGoTo(ctx, botOwner, out var point))
             {
@@ -1020,7 +1020,7 @@ namespace MiyakoCarryService.Client.Mgrs
         {
             var mcsBotPlayer = ctx.McsBotPlayer;
             var botOwner = mcsBotPlayer.AIData.BotOwner;
-            // Fork v22: with "Commands: Go To and Hold Position hold an area" on, the bots hold an area where you stand (a team order)
+            // Fork v22: with "Orders: Go To and Hold Position hold an area" on, the bots hold an area where you stand (a team order)
             // or where this bot stands (its own order), planned and steered like Defend Me (C2Sain/AreaOrders.cs).
             if (C2Sain.AreaOrders.Enabled)
             {

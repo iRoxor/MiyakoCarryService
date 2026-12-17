@@ -27,7 +27,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
     public sealed class DefendOverflowSettings
     {
         /// <summary>
-        /// The highest value of "Defend Me: bots kept beside you", which keeps every bot beside the player however many there are
+        /// The highest value of "Defend Me: bots kept beside you indoors", which keeps every bot beside the player however many there are
         /// (build 21's behaviour).
         /// </summary>
         public int KeepAll = 4;

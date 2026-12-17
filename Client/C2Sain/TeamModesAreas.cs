@@ -10,7 +10,7 @@
 // TeamModes.TryGetHold and TryGetSquad (TryGetAreaState). Writes the bots' MCS intents (ShouldHoldPosition is kept on an area bot;
 // a bot that gives up is sent back to following) and fork state, and says "Can't get there." Main thread only.
 //
-// With "Debug: diagnostic log" on it writes, to the BepInEx log, the "area:" lines (words in Core/AreaHold.cs), one plan per area
+// With "Diagnostics: diagnostic log" on it writes, to the BepInEx log, the "area:" lines (words in Core/AreaHold.cs), one plan per area
 // change ("area plan for <player>'s area <id>: ...", in the Defend plan's format, its distances and views from the area's anchor,
 // with a "plan timing:" line) and "area shift for <bot>: ..." (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py,
 // mcs_fork_log_summary.py and mcs_area_facing.py; since fork v23.1 the plan header ends with its ring and each area post line with

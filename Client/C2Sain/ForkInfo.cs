@@ -97,7 +97,7 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    (GuardWatchLogic). The diagnostic log also names each loot target a bot picks for itself
         ///    (what, why, whether on a body, in a container or on the ground, how far) and whether it
         ///    took it (LootLog). Emergency resupply already searched bodies within 30 m; the user
-        ///    chose to keep it running whatever Enable Looting says.
+        ///    chose to keep it running whatever "Looting: pick up loot" says.
         ///    Pooling: the open-ground numbers (dump and log) are measured as in v4, so compare v4
         ///    with v5 directly, but do not add them together, since the guard behaviour they measure
         ///    changed. Other dump counts are unaffected.
@@ -1901,6 +1901,44 @@ namespace MiyakoCarryService.Client.C2Sain
         ///    when a bot swings from one side to the other, and whether a bot that looks the right way also sees the enemy;
         ///    TEST-BUILD-24.md lists what to watch for.
         ///    Measured: nothing yet (no raid has run v24).
+        /// 24.1 (2026-12-17) Test build 24.1 (ForkVersion 24, ForkMinor 1): readable F12 settings. A text and menu build; no bot
+        ///    behaviour and no default changes. Built on build 24 (commit 87375725) from bepinex-config-text/PLAN.md, session A, with
+        ///    the text in bepinex-config-text/TEXT-TABLES.md.
+        ///    The problem: the user's settings menu is BetterBepInEx, which shows each setting's DispName, Description and Category
+        ///    verbatim and never calls McsLocalized (upstream MCS translated its lookup ids only inside its patch on the old
+        ///    ConfigurationManager window). So every fork setting showed as "McsFork/IdleRadius Key" and its section as "MCSFORK/
+        ///    SECTION", and upstream's own as "Mcs/EnableLooting Key" and "MCS/A.BASIC".
+        ///    Changed:
+        ///    A. Fork settings (all 73, still ONE section, the group word in front of each name): ForkConfig hands each one its
+        ///       resolved English name as ConfigurationManagerAttributes.DispName, the section text as Category and the description
+        ///       as the ConfigDescription text (so the .cfg's "##" comment lines read the same). The ForkText values were rewritten
+        ///       to the new text: what the setting does, its default, and what raising or lowering it changes. ForkText.TryGet now
+        ///       also returns true for a string that is itself one of the table's values, so the stock window's second McsLocalized
+        ///       pass leaves resolved text alone. The old wording is in git at 87375725; its history is recorded at ForkText's doc
+        ///       comment.
+        ///    B. Upstream's settings in the fork (21 visible entries and FormationPresets): C2Sain/UpstreamSettingText.cs holds an
+        ///       English name and description per key and an English title per section ("A. Looting, formation and voice", "B.
+        ///       Command menu", "C. Teammate display", "Z. Debug (not for normal use)"); Register merges it into the caller's
+        ///       attributes only where a field is null, so the formation matrix's CustomDrawer and the debug rows' IsAdvanced stay.
+        ///       FormationPresets became Browsable = false (it showed its JSON as an editable row). The "Looting: never pick up"
+        ///       options now carry English labels (EBlockItemType's [Description] strings; the members, which are the saved values,
+        ///       are untouched).
+        ///    C. The stock window's patch compares config KEYS now (DrawSinglePluginPatch.KeyOf) where it compared DispName: the
+        ///       preset rename/delete list under the save-preset hotkey and the hide list.
+        ///    D. Section order in BetterBepInEx: ForkConfig.Bind runs after the PLAYER settings and before DEBUG, so it lists A, B, C,
+        ///       D (the fork's), Z. Neither Bind nor MigrateDefaults reads an upstream entry.
+        ///    E. Text found wrong against the code while this was written (the code won): "Diagnostics: diagnostic log" does not turn
+        ///       the timing switches on (each of them needs it on), and a few names inside descriptions did not match the row they
+        ///       pointed at.
+        ///    F. The stamp reads v24.1: "[C2/SAIN fork v24.1 mm:ss.s]". SETTINGS_VERSION stays 21: no default moved, and no key or
+        ///       section id changed, so every saved value survives.
+        ///    Records: unaffected (the diagnostic log's lines are unchanged except for the version tag). Pooling: UNRESTRICTED with
+        ///    v24 for every measure; the boundary is only a menu change.
+        ///    Falsifiers (menu build, written before it was installed): in BetterBepInEx any row or section header still showing an
+        ///    id (a "Mcs/" or "McsFork/" prefix, or a name ending " Key"); a saved value (for example the guard post limits, the
+        ///    stance, fast doors) not carried over; FormationPresets still editable as a row; the stock window losing its preset
+        ///    rename/delete list or showing a hidden row.
+        ///    Not seen by any gate: whether BetterBepInEx runs the formation matrix's CustomDrawer (TEST-BUILD-24.1.md asks).
         /// </summary>
         public const int ForkVersion = 24;
 
@@ -1909,7 +1947,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// ForkVersion raises it; a new ForkVersion sets it back to 0, which the stamp leaves out. Changelog entries are at
         /// <see cref="ForkVersion"/>.
         /// </summary>
-        public const int ForkMinor = 0;
+        public const int ForkMinor = 1;
 
         /// <summary>Short label used in logs and the overlay: "C2/SAIN fork v21.1" (Core/VersionStamp.cs).</summary>
         public static readonly string Label = VersionStamp.Label(ForkVersion, ForkMinor);

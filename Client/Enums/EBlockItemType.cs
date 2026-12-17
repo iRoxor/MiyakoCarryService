@@ -1,53 +1,52 @@
 using System;
 using System.ComponentModel;
-using MiyakoCarryService.Client.Utils;
 
 namespace MiyakoCarryService.Client.Enums
 {
     [Flags]
     public enum EBlockItemType
     {
-        [Description(Locales.BLOCKITEMTYPEAMMO)]
+        [Description("Ammo")]
         Ammo = 1 << 0,
-        [Description(Locales.BLOCKITEMTYPEBARTER)]
+        [Description("Barter items")]
         Barter = 1 << 1,
-        [Description(Locales.BLOCKITEMTYPECONTAINER)]
+        [Description("Containers")]
         Container = 1 << 2,
-        [Description(Locales.BLOCKITEMTYPEFOOD)]
+        [Description("Food and drink")]
         Food = 1 << 3,
-        [Description(Locales.BLOCKITEMTYPEBACKPACK)]
+        [Description("Backpacks")]
         Backpack = 1 << 4,
-        [Description(Locales.BLOCKITEMTYPEGOGGLES)]
+        [Description("Glasses and goggles")]
         Goggles = 1 << 5,
-        [Description(Locales.BLOCKITEMTYPERIG)]
+        [Description("Pockets (no effect)")]
         Rig = 1 << 6,
-        [Description(Locales.BLOCKITEMTYPEARMOR)]
+        [Description("Armour and helmets")]
         Armor = 1 << 7,
-        [Description(Locales.BLOCKITEMTYPEHEADPHONE)]
+        [Description("Headsets")]
         Headphone = 1 << 8,
-        [Description(Locales.BLOCKITEMTYPETACTICALVEST)]
+        [Description("Chest rigs and other gear")]
         TacticalVest = 1 << 9,
-        [Description(Locales.BLOCKITEMTYPEGRENADE)]
+        [Description("Grenades")]
         Grenade = 1 << 10,
-        [Description(Locales.BLOCKITEMTYPEINFO)]
+        [Description("Info items")]
         Info = 1 << 11,
-        [Description(Locales.BLOCKITEMTYPEKEYS)]
+        [Description("Keys and keycards")]
         Keys = 1 << 12,
-        [Description(Locales.BLOCKITEMTYPEKNIFE)]
+        [Description("Melee weapons")]
         Knife = 1 << 13,
-        [Description(Locales.BLOCKITEMTYPEMAGAZINE)]
+        [Description("Magazines")]
         Magazine = 1 << 14,
-        [Description(Locales.BLOCKITEMTYPEMEDS)]
+        [Description("Medical")]
         Meds = 1 << 15,
-        [Description(Locales.BLOCKITEMTYPEMOD)]
+        [Description("Weapon parts")]
         Mod = 1 << 16,
-        [Description(Locales.BLOCKITEMTYPESPECIAL)]
+        [Description("Special equipment")]
         Special = 1 << 17,
-        [Description(Locales.BLOCKITEMTYPEWEAPON)]
+        [Description("Weapons")]
         Weapon = 1 << 18,
-        [Description(Locales.BLOCKITEMTYPEOTHER)]
+        [Description("Other (money, unclassified)")]
         Other = 1 << 19,
-        [Description(Locales.BLOCKITEMTYPEALL)]
+        [Description("Select/deselect all")]
         All = Ammo | Barter | Container | Food | Backpack | Goggles | Rig | Armor | Headphone | TacticalVest | Grenade | Info | Keys | Knife | Magazine | Meds | Mod | Special | Weapon | Other
     }
 }

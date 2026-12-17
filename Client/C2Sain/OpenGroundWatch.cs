@@ -10,7 +10,7 @@
 //   - Always: each sample that finds a bot still in the open adds one to the debug dump's
 //     "Still in the open" count under the reason its brain was running (LogBuffer, shown by
 //     MenuTaskBarAwakePatch). A sample is about one second, so the counts are bot-seconds.
-//   - With "Debug: diagnostic log" on: one BepInEx log line when a bot has stood still in the open
+//   - With "Diagnostics: diagnostic log" on: one BepInEx log line when a bot has stood still in the open
 //     for 5 s (what it was doing, the squad's mode, its guard post and what cover that post was
 //     planned with) and one when it moves, reaches cover or stops being sampled.
 //

@@ -14,12 +14,12 @@
 // area bot, which counts as on a command of its own).
 // Bots that are dead, being healed, on a stationary weapon or riding the BTR (or whose player is) are not judged.
 // Writes: the bot's mover and position through BotTeleport, its fork state's Reach timers and MoveResetRequested (so the C2 layer
-// forgets its old walk target), its GoToSomePointData. With "Debug: diagnostic log" on it writes, to the BepInEx log:
+// forgets its old walk target), its GoToSomePointData. With "Diagnostics: diagnostic log" on it writes, to the BepInEx log:
 //   reach: <bot> was off the walkable ground for <N> s at (<x>, <y>, <z>); moved <M> m back onto it
 //   reach: <bot> was off the walkable ground for <N> s at (<x>, <y>, <z>); teleported to you, <K> m away
 //   reach: <bot> was off the walkable ground for <N> s at (<x>, <y>, <z>); teleported to its area post, <K> m away   (fork v22)
 //   teleport: catch-up: <bot> could not reach you for <N> s, <M> m away; landed <K> m from you
-// (read by .for-claude-to-reference/tools/mcs_follow_stats.py and mcs_fork_log_summary.py). Timed by "Timing: reach watch" (CostKind.ReachWatch).
+// (read by .for-claude-to-reference/tools/mcs_follow_stats.py and mcs_fork_log_summary.py). Timed by "Diagnostics: time stuck-bot check" (CostKind.ReachWatch).
 // Module state: the shared settings and the one-bot-per-frame gate, owned here; main thread only. Reads and writes no files.
 //
 // Why: see Core/ReachWatch.cs.

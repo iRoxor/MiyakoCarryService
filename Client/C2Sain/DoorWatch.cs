@@ -1,7 +1,7 @@
 // DoorWatch.cs -- fork v20, measurement only: carry bots sharing a doorway or standing in one, build 21's baseline and measure.
 //
 // Called twice a second by PlayerDataMgr (RecordDoorways) while a raid is on, and by BrainMgr.OnRaidEnded (EndRaid), which ends the
-// open runs. Does nothing, and forgets the open runs, while "Debug: diagnostic log" is off. Changes nothing about how a bot behaves,
+// open runs. Does nothing, and forgets the open runs, while "Diagnostics: diagnostic log" is off. Changes nothing about how a bot behaves,
 // and runs the same whether "Guard: keep doorways clear" is on or off, so the two can be compared.
 // It takes the zone of each door near a carry bot (BotOwner.NearDoorData.CurrentDoorLinks(), the links MCS's door opener reads)
 // from C2Sain/DoorZoneSource.cs, which since fork v21 makes them (by build 20's rules) for the doorway rules too.

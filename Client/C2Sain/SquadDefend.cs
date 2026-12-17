@@ -9,7 +9,7 @@
 // and around which spot; SquadCombat.ForcedEnemy asks a bot's role and the caller's target. Writes the bots' SAIN enemy records (a
 // helper gets a squadmate sighting of its caller's target) and says voice lines. Main thread only.
 //
-// Log lines with "Debug: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py).
+// Log lines with "Diagnostics: diagnostic log" on (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and mcs_fork_log_summary.py).
 // A held area's lines start "area help:" instead of "defend:", with the same words after it:
 //   defend: <caller> calls for help (<N> enemies in its sector); <helper> is coming
 //   defend: <helper> is no longer needed by <caller>: <why>

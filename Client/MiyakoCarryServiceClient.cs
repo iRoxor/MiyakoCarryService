@@ -327,6 +327,11 @@ namespace MiyakoCarryService.Client
 
             var attributes = customAttributes ?? new ConfigurationManagerAttributes();
 
+            // Fork v24.1: upstream's own settings get readable English name, section title and description here, because the
+            // F12 menu BetterBepInEx shows them verbatim. A key or section not in the table (the fork's own, McsConfigApi's)
+            // is left as it was.
+            description = C2Sain.UpstreamSettingText.Apply(sectionName, key, attributes, description);
+
             if (isHide)
             {
                 HideList.Add(key);
@@ -442,8 +447,6 @@ namespace MiyakoCarryService.Client
 
         private void SetupConfig()
         {
-            C2Sain.ForkConfig.Bind(this);
-
             #region BASIC
 
             EnableLooting = Register(
@@ -555,6 +558,7 @@ namespace MiyakoCarryService.Client
                 EConfigType.BASIC,
                 "FormationPresets",
                 "[]",
+                customAttributes: new ConfigurationManagerAttributes { Browsable = false },
                 isHide: true
             );
 
@@ -596,6 +600,12 @@ namespace MiyakoCarryService.Client
             );
 
             #endregion
+
+            // Fork v24.1: bound after the PLAYER settings and before DEBUG so that BetterBepInEx, which lists a plugin's
+            // sections in the order they were first bound, shows A, B, C, D (the fork's), Z. ForkConfig.Bind and its
+            // MigrateDefaults read no upstream entry, and the config file's own order (alphabetical) is unaffected.
+            C2Sain.ForkConfig.Bind(this);
+
             #region DEBUG
 
             DrawDebugInfo = Register(

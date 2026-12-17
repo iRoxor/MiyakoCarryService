@@ -6,7 +6,7 @@
 // DecisionPolicy asks HolderOf for the cover rule and writes the refusal line (LogRefused); TeamModes asks On and reports faults.
 // Everything here is off while "Guard: keep doorways clear" is off. The rules are Core/DoorClear.cs and Core/DoorZones.cs.
 //
-// Writes, while "Debug: diagnostic log" is on, to the BepInEx log (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and
+// Writes, while "Diagnostics: diagnostic log" is on, to the BepInEx log (read by .for-claude-to-reference/tools/mcs_cohesion_stats.py and
 // mcs_fork_log_summary.py):
 //   doorway: <bot> moved out of a doorway (follow spot|post)
 //   cover: <bot> refused cover in a doorway <other> holds        (at most once per bot every 10 s)

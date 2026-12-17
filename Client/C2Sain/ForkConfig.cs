@@ -3,7 +3,12 @@
 // Bound once by MiyakoCarryServicePlugin.SetupConfig (plugin start) into MCS's
 // own config file, BepInEx/config/top.himesamanoyume.miyakocarryservice.cfg,
 // under the section key "McsFork/Section" (shown as "D. C2 / SAIN brains (fork)").
-// Display names and descriptions come from ForkText. Read every tick by the
+// Display names and descriptions come from ForkText. Since build 24.1 each entry
+// carries its resolved English name (ConfigurationManagerAttributes.DispName),
+// the resolved section text (Category) and the description as its
+// ConfigDescription text, because the F12 menu BetterBepInEx shows those three
+// verbatim and never calls McsLocalized; the keys and the section key never
+// change, so saved values survive. Read every tick by the
 // C2/SAIN classes, so changes apply live. Each entry's default and practical
 // effect are described in ForkText.
 
@@ -97,9 +102,27 @@ namespace MiyakoCarryService.Client.C2Sain
         public static ConfigEntry<bool> CostStrobe;
         public static ConfigEntry<bool> CostReachWatch;
         public static ConfigEntry<float> CostThresholdMs;
+        /// <summary>
+        /// The "Diagnostics: diagnostic log" switch: writes what the carry bots decide to BepInEx\LogOutput.log, each line
+        /// stamped with the raid clock (minutes:seconds since the raid started, the clock Raid Review uses). Several hundred
+        /// lines a raid; off by default. The lines (the v24.1 menu text no longer lists them; this is their catalogue):
+        /// every change of each bot's brain layer and SAIN's decision, squad mode changes, cut chases, contact reports,
+        /// stance changes, Reactive holding and releasing fire, the Passive stance's hostile enemies and the fire it held or
+        /// opened, held grenade throws, every guard, Defend and area plan with each bot's spot, its cover and how long the plan
+        /// took, each Go To Point (what you aimed at and the floor it was set on) and each Go To Point or Hold Position area
+        /// made, left and ended (and why), bots stopping short of their spot, any bot that has stood still in the open for 5 s
+        /// or kept looking the same way for 8 s, each enemy a bot heard but could not see, deaths, each item a bot goes to loot
+        /// by itself, each time a bot stands still for 3 s on its walk to you (with what its mover was doing and which speed
+        /// rule it was under), each teleport of a bot (MCS's own after 30 s, each Force Teleport command and each catch-up
+        /// teleport), each Break off, Regroup or fight-radius recall (started, finished, given up on or cancelled), each change
+        /// of the squad's target, a line about the squad's spread every 5 s in a fight, Defend Me help calls and whole-squad
+        /// fights, each stranded bot put back on the walkable ground, and a line every 2 s for a bot more than 12 m behind you
+        /// on its walk to you. Also the frames where the fork's own work was heavy, for whichever "Diagnostics: time ..."
+        /// switches are on (each of them also needs this one), with a summary when the raid ends.
+        /// </summary>
         public static ConfigEntry<bool> DebugLog;
 
-        /// <summary>The switch that turns timing of a kind of work on (fork v12; each needs "Debug: diagnostic log" on too).</summary>
+        /// <summary>The switch that turns timing of a kind of work on (fork v12; each needs "Diagnostics: diagnostic log" on too).</summary>
         internal static ConfigEntry<bool> CostSwitch(Core.CostKind kind)
         {
             return kind switch
@@ -210,8 +233,8 @@ namespace MiyakoCarryService.Client.C2Sain
             IrRadius = Float(plugin, "IrRadius", 1f, 0.2f, 20f);
             IrLightColor = Enum(plugin, "IrColor", Core.IrColor.White);
             IrHeight = Float(plugin, "IrHeight", 0.32f, 0.05f, 1.5f);
-            SettingsVersion = plugin.Register(SECTION, SECTION_ORDER, "McsFork/SettingsVersion Key", 0, "McsFork/SettingsVersion Description",
-                new AcceptableValueRange<int>(0, 1000), new ConfigurationManagerAttributes { Browsable = false }, needNotify: false);
+            SettingsVersion = plugin.Register(SECTION, SECTION_ORDER, "McsFork/SettingsVersion Key", 0, ForkText.Get("McsFork/SettingsVersion Description"),
+                new AcceptableValueRange<int>(0, 1000), Attributes("McsFork/SettingsVersion Key", browsable: false), needNotify: false);
             CostPlanner = Bool(plugin, "CostPlanner", false);
             CostDefend = Bool(plugin, "CostDefend", false);
             CostFlank = Bool(plugin, "CostFlank", false);
@@ -290,30 +313,50 @@ namespace MiyakoCarryService.Client.C2Sain
             }
         }
 
+        /// <summary>
+        /// The menu text of one fork setting for the F12 windows: the resolved English name as DispName and the resolved section
+        /// text as Category (BetterBepInEx shows both verbatim; the stock window passes them through McsLocalized, which
+        /// ForkText.TryGet answers with the text itself). The description goes in the ConfigDescription text instead.
+        /// Pure apart from reading ForkText.
+        /// </summary>
+        /// <param name="keyId">The setting's "McsFork/&lt;name&gt; Key" id, which is also the config key.</param>
+        /// <param name="browsable">False hides the entry (the settings version).</param>
+        private static ConfigurationManagerAttributes Attributes(string keyId, bool? browsable = null)
+        {
+            return new ConfigurationManagerAttributes
+            {
+                DispName = ForkText.Get(keyId),
+                Category = ForkText.Get(SECTION),
+                Browsable = browsable,
+            };
+        }
+
         /// <summary>Registers one float setting named McsFork/&lt;name&gt; Key.</summary>
         private static ConfigEntry<float> Float(MiyakoCarryServicePlugin plugin, string name, float def, float min, float max)
         {
-            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, $"McsFork/{name} Description",
-                new AcceptableValueRange<float>(min, max), needNotify: false);
+            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, ForkText.Get($"McsFork/{name} Description"),
+                new AcceptableValueRange<float>(min, max), Attributes($"McsFork/{name} Key"), needNotify: false);
         }
 
         /// <summary>Registers one whole-number setting (fork v19) named McsFork/&lt;name&gt; Key.</summary>
         private static ConfigEntry<int> Int(MiyakoCarryServicePlugin plugin, string name, int def, int min, int max)
         {
-            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, $"McsFork/{name} Description",
-                new AcceptableValueRange<int>(min, max), needNotify: false);
+            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, ForkText.Get($"McsFork/{name} Description"),
+                new AcceptableValueRange<int>(min, max), Attributes($"McsFork/{name} Key"), needNotify: false);
         }
 
         /// <summary>Registers one on/off setting named McsFork/&lt;name&gt; Key.</summary>
         private static ConfigEntry<bool> Bool(MiyakoCarryServicePlugin plugin, string name, bool def)
         {
-            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, $"McsFork/{name} Description");
+            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, ForkText.Get($"McsFork/{name} Description"),
+                customAttributes: Attributes($"McsFork/{name} Key"));
         }
 
         /// <summary>Registers one choice setting (drawn as a drop-down) named McsFork/&lt;name&gt; Key.</summary>
         private static ConfigEntry<T> Enum<T>(MiyakoCarryServicePlugin plugin, string name, T def) where T : struct, System.Enum
         {
-            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, $"McsFork/{name} Description", needNotify: false);
+            return plugin.Register(SECTION, SECTION_ORDER, $"McsFork/{name} Key", def, ForkText.Get($"McsFork/{name} Description"),
+                customAttributes: Attributes($"McsFork/{name} Key"), needNotify: false);
         }
     }
 }

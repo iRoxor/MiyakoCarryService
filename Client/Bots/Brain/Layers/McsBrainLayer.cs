@@ -834,7 +834,7 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 }
 
                 // Fork: upstream injected any stim every 30 s, even out of combat; now only with the
-                // "Stims outside combat" setting (C2Sain/ForkConfig.cs). SAIN still uses stims in a fight.
+                // "Movement: use stims outside combat" setting (C2Sain/ForkConfig.cs). SAIN still uses stims in a fight.
                 if (C2Sain.ForkConfig.OutOfCombatStims.Value && BotOwner.Medecine.Stimulators.HaveSmt && Time.time > _nextStimCheckTime)
                 {
                     _nextStimCheckTime = Time.time + 30f;
@@ -892,7 +892,7 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
                 // Fork v15: the bot keeps trailing a moving player (Core/FollowTrail.cs), starting at the follow distance
                 // and stopping only when close with the player slowed, instead of walking to one spot and standing until
                 // the gap is the follow distance again. Not in formation (its slots have their own rule) and not with
-                // the setting "Follow: trail while you move" off, which keeps v14's rule exactly.
+                // the setting "Follow: trail you while you move" off, which keeps v14's rule exactly.
                 var follow = McsBotPlayerData.Fork.Follow;
                 var trail = C2Sain.FollowWatch.TrailOn && !McsBotPlayerData.HasIntent(Intents.ShouldKeepFormation);
                 var wantsWalk = IsBeyondFollowDistance(sqrDistance) || tooClose;

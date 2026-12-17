@@ -5,7 +5,7 @@
 // speed rule) and CommandMgr.ForceTeleportCommandAction. Changes nothing about how a bot behaves except through
 // the helpers, which only read.
 //
-// Writes, only while "Debug: diagnostic log" is on (setting McsFork/DebugLog), to the BepInEx log
+// Writes, only while "Diagnostics: diagnostic log" is on (setting McsFork/DebugLog), to the BepInEx log
 // (BepInEx\LogOutput.log), each line opening with ForkLog.Tag (the raid clock):
 //   follow stall: <bot> has stood still N s on its walk to you (<reason>); ...   once per stall, when the bot has
 //        stood still 3 s while walking to its spot. It names the bot's distance to its spot and the spot's distance to
@@ -24,7 +24,7 @@
 //   trail: <bot> is <D> m behind you (<Mcs:TooFar|C2Sain:BreakOff>); it moved <v> m/s and you <w> m/s over the last <S> s; its spot:
 //        <a> m from it and <b> m from you; path to the spot: ...; mover: sprinting ..., sprint refused ..., state ...; speed rule: ...
 //
-// Since fork v16 it also writes, with "Debug: diagnostic log" on or off, one error line per fault in the follow code
+// Since fork v16 it also writes, with "Diagnostics: diagnostic log" on or off, one error line per fault in the follow code
 // ("... failed: ..."; Fault, at most one every 30 s), after which the bot carries on under MCS's own rules for that walk
 // or frame, and the stall line prints the player's speed twice (by the game's velocity, and as the bot counted it).
 //
@@ -58,7 +58,7 @@ namespace MiyakoCarryService.Client.C2Sain
 
         private static float _nextErrorLog;
 
-        /// <summary>True unless the setting "Follow: trail while you move" (McsFork/FollowTrail) is off: then the follow keeps v14's rules.</summary>
+        /// <summary>True unless the setting "Follow: trail you while you move" (McsFork/FollowTrail) is off: then the follow keeps v14's rules.</summary>
         public static bool TrailOn => ForkConfig.FollowTrail?.Value != false;
 
         /// <summary>The follow-distance setting (m), 8 until the settings are bound.</summary>
@@ -181,7 +181,7 @@ namespace MiyakoCarryService.Client.C2Sain
         }
 
         /// <summary>
-        /// Logs one Force Teleport command (from the Positions menu, or the team command) with "Debug: diagnostic log" on:
+        /// Logs one Force Teleport command (from the Positions menu, or the team command) with "Diagnostics: diagnostic log" on:
         /// how far the bot was and what its mover was doing. The caller teleports afterwards. Never throws.
         /// </summary>
         /// <param name="data">The carry bot's MCS data.</param>
@@ -205,7 +205,7 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// Fork v17: writes the bot's "trail:" line when one is due (Core/TrailGate.cs: every 2 s while it walks to the player on a follow
-        /// walk or a recall walk and is 12 m or more behind), with "Debug: diagnostic log" on. Called once a frame from
+        /// walk or a recall walk and is 12 m or more behind), with "Diagnostics: diagnostic log" on. Called once a frame from
         /// McsBaseLayer.EndGoToPoint, so it ends at once for any other walk. The line says how far behind the bot is, its own speed and
         /// the player's over the last 2 s, where its spot is, the navmesh path to the spot, what its mover is doing and the speed rule;
         /// the next time a trailing bot loses ground (Customs raid 2 of 2026-11-24 lost 24 m in 17.6 s with nothing in the log) the

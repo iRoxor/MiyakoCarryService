@@ -152,7 +152,7 @@ namespace MiyakoCarryService.Client.C2Sain.Core
         /// <summary>A walk that starts again within this many seconds of its last tick continues the same stall clock (s).</summary>
         public float RestartContinuitySeconds = 1.5f;
 
-        /// <summary>False turns the whole v15 follow behaviour off (the "Follow: trail while you move" setting): the layer then keeps v14's rules.</summary>
+        /// <summary>False turns the whole v15 follow behaviour off (the "Follow: trail you while you move" setting): the layer then keeps v14's rules.</summary>
         public bool Trail = true;
 
         /// <summary>False makes a far bot copy the player's pose and speed like v14 (a prone player then freezes it).</summary>

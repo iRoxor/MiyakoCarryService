@@ -7,7 +7,7 @@
 //   - Always: once a run reaches 8 s, the debug dump's "Frozen View (s)" line gets those 8
 //     bot-seconds, then one more per sample until the run ends, under the reason the bot's brain
 //     was running (LogBuffer, shown by MenuTaskBarAwakePatch).
-//   - With "Debug: diagnostic log" on: a BepInEx log line when a run reaches 8 s (where the bot
+//   - With "Diagnostics: diagnostic log" on: a BepInEx log line when a run reaches 8 s (where the bot
 //     looks, what the guard logics last turned its head toward, what it is doing, its post) and one
 //     when the bot turns, moves, starts aiming at an enemy or stops being sampled. The head's steer
 //     tells a deliberate stare (facing a contact report for up to 30 s) from a scan that stopped.

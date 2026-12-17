@@ -45,14 +45,14 @@
 // Since fork v21 each squad also has its door zones (C2Sain/DoorZoneSource.cs, SquadDoors), which every guard, Defend, shift and
 // support plan gets while "Guard: keep doorways clear" is on, and which follow spots and the doorway rules read (DoorsOf).
 // Since fork v21.1 each squad also keeps the ways into the player's room (Core/ApproachMap.cs) from its last plan job that traced
-// routes. A Defend plan made indoors with more bots than "Defend Me: bots kept beside you" uses them when they were traced near
+// routes. A Defend plan made indoors with more bots than "Defend Me: bots kept beside you indoors" uses them when they were traced near
 // the player (Core/DefendOverflow.cs), sending the others to posts outside the ways in; when none fit, it keeps every bot beside
 // the player and starts a trace (GuardPlanner.BeginAnalysis), which Pump runs in slices and which makes the Defend plan again once
 // done.
 // Since fork v22 each squad also has its held areas (Core/AreaHold.cs, AreaBook): a Go To or Hold Position makes the bots that
 // receive it hold an area, planned and steered like Defend Me around the area's anchor (TeamModesAreas.cs, the area half of this
 // class). A bot holding an area is left out of the guard and Defend plans, and an order that leaves no bot following ends Defend Me.
-// Reads and writes no files; with "Debug: diagnostic log" on it writes mode
+// Reads and writes no files; with "Diagnostics: diagnostic log" on it writes mode
 // changes, every guard and Defend plan (each bot's post, its cover and the bot's
 // path to it, from GuardPlanner.DescribePost, since fork v21 a "door zones:" line, then one line with the plan's timing: the
 // indoor planner's own line, or "plan timing:"), since fork v21.1 the Defend header's count of bots beside you and the
@@ -488,7 +488,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Fork v18: records that an enemy attacked the squad first (it hit a carry bot or the player, or, since fork v20, its bullet
         /// passed near either while it aimed at the squad), so the new Passive stance may fire at it from now until the raid ends. The first cause is kept. Does not tick
-        /// the squad. With "Debug: diagnostic log" on, the first marking of each enemy writes "passive: &lt;enemy&gt; is hostile:
+        /// the squad. With "Diagnostics: diagnostic log" on, the first marking of each enemy writes "passive: &lt;enemy&gt; is hostile:
         /// hit bot|hit you|shot near bot|shot near you". Called whatever the stance, so an enemy that attacked before the switch
         /// to Passive is still hostile. Since fork v19 every call also records the time of the attack (SquadCombat.Attacks), which
         /// the squad's target choice and its SAIN hook read.
@@ -805,7 +805,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// </summary>
         /// <param name="facing">The "facing ..." phrase for the log header, or null for the usual one.</param>
         /// <param name="doors">Fork v21: the door zones around the player, or null (build 20's rules).</param>
-        /// <param name="kept">Fork v21.1: "Defend Me: bots kept beside you".</param>
+        /// <param name="kept">Fork v21.1: "Defend Me: bots kept beside you indoors".</param>
         private static GuardPlanState MakeDefendPlan(Entry entry, Player player, Vector3? threat, int reportId, bool heard, string facing,
             IReadOnlyList<PlanDoor> doors, int kept)
         {
@@ -834,7 +834,7 @@ namespace MiyakoCarryService.Client.C2Sain
         /// <summary>
         /// Fork v21.1 (PLAN-BUILD-21.1.md A2 and A3): the kept ways in a Defend plan made at the player may use, or null. When none
         /// fit and a bot could be sent out, starts a trace (unless one is under way or the last one kept nothing a few seconds ago).
-        /// Expects _members to hold the squad's living bots. With "Debug: diagnostic log" on, writes which it did.
+        /// Expects _members to hold the squad's living bots. With "Diagnostics: diagnostic log" on, writes which it did.
         /// </summary>
         private static ApproachMap WaysFor(Entry entry, Player player, bool indoors, int kept)
         {
@@ -1435,7 +1435,7 @@ namespace MiyakoCarryService.Client.C2Sain
 
         /// <summary>
         /// Fork v11 (called TickPassive before fork v18): updates the squad's Reactive gate after the machine's tick, and with
-        /// "Debug: diagnostic log" on logs its release and its return to holding fire while any carry bot is Reactive. Tracked
+        /// "Diagnostics: diagnostic log" on logs its release and its return to holding fire while any carry bot is Reactive. Tracked
         /// whatever the stance, so a switch to Reactive mid-fight keeps fighting. Since fork v18 the lines read "reactive: ...";
         /// builds before it wrote "passive: ..." for the same two events.
         /// </summary>

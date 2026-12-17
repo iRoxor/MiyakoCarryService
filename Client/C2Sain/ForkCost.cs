@@ -4,8 +4,8 @@
 // (Core/FrameCost.cs, CostKind) are the guard planner's slices (TeamModes.Pump), Defend Me plans and shifts
 // (TeamModes), and, inside C2Nav, the flank spot search, the closest-reachable fallback and the follow-spot
 // pick, and in the two Harmony patches that run inside SAIN, the bush sight patch and the decision filter.
-// Each kind has its own switch in the F12 menu (ForkConfig "Timing: ..."), off by default, so any
-// combination can be recorded, and nothing is timed unless "Debug: diagnostic log" is on as well. A kind
+// Each kind has its own switch in the F12 menu (ForkConfig "Diagnostics: time ..."), off by default, so any
+// combination can be recorded, and nothing is timed unless "Diagnostics: diagnostic log" is on as well. A kind
 // that is off costs one array read per call.
 //
 // GameLoop.Update calls Tick once a frame: it copies the switches into the recorder and writes the frames
@@ -135,7 +135,7 @@ namespace MiyakoCarryService.Client.C2Sain
             _recorder.Reset();
         }
 
-        /// <summary>Copies the per-kind switches (each needs "Debug: diagnostic log" on too) and the threshold into the recorder.</summary>
+        /// <summary>Copies the per-kind switches (each needs "Diagnostics: diagnostic log" on too) and the threshold into the recorder.</summary>
         private static void Refresh()
         {
             var logging = ForkConfig.DebugLog?.Value == true;

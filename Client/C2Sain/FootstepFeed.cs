@@ -1,6 +1,6 @@
 // FootstepFeed.cs -- hands AI enemies' footsteps to carry bots, so they can hear them (fork v8).
 //
-// PlayerDataMgr.FeedFootsteps calls Tick four times a second during a raid, while "Hearing: AI
+// PlayerDataMgr.FeedFootsteps calls Tick four times a second during a raid, while "Hearing: hear AI
 // footsteps" is on. SAIN makes footstep sounds only for human players
 // (SAIN/Classes/Player/PlayerSoundController.cs returns early for AI), so without this no carry bot
 // hears an AI enemy walk. For each living AI player near a carry bot, Core/Hearing.cs

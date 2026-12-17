@@ -1795,7 +1795,7 @@ namespace MiyakoCarryService.Client.Bots.Brain.Layers
         }
 
         /// <summary>
-        /// Fork v10: with "Debug: diagnostic log" on, logs a bot's first fallback move toward the closest
+        /// Fork v10: with "Diagnostics: diagnostic log" on, logs a bot's first fallback move toward the closest
         /// spot it can reach, and the first time it can get no closer (or finds nothing), once each until
         /// a normal follow path works again (ClearReachLog). Reads and writes the bot's fork state flags.
         /// </summary>
